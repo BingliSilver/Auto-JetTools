@@ -1,5 +1,5 @@
 <!-- Keep a Changelog guide -> https://keepachangelog.com -->
 
-# Auto-Json Changelog
+# Auto-Formatter Changelog
 
 ## [Unreleased]

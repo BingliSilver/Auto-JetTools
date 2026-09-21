@@ -10,6 +10,9 @@ plugins {
 dependencies {
     testImplementation(libs.junit)
 
+    // Proto 格式化需要按 wire type 读取无 schema 的二进制字段，版本与参考实现保持一致。
+    implementation("com.google.protobuf:protobuf-java:3.21.12")
+
     // IntelliJ Platform Gradle Plugin Dependencies Extension - read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-dependencies-extension.html
     intellijPlatform {
         intellijIdea("2025.3.5")

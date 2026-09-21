@@ -2,13 +2,8 @@ package com.LazeroX
 
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
-import com.intellij.openapi.actionSystem.CommonDataKeys
-import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.components.service
-import com.intellij.openapi.ide.CopyPasteManager
 import com.intellij.openapi.wm.ToolWindowManager
-import java.awt.datatransfer.DataFlavor
-import java.awt.datatransfer.StringSelection
 
 /**
  * 响应 JSON 格式化快捷键。
@@ -35,7 +30,8 @@ internal class FormatJsonAction : AnAction() {
         // 没有项目时 update 已禁用动作；此处仍安全返回以防动作被代码直接调用。
         val project = event.project ?: return
         val jsonToolWindowService = project.service<JsonToolWindowService>()
-        val selectedText = getSelectedText(event)
+        // JSON 与 Proto 快捷键复用同一选区读取入口，确保终端和控制台中的行为一致。
+        val selectedText = SelectedTextReader.getSelectedText(event)
 
         if (!selectedText.isNullOrBlank()) {
             // 选区先经过 JSON 语法校验，只有合法 JSON 才覆盖工具窗中的旧结果。
@@ -50,40 +46,5 @@ internal class FormatJsonAction : AnAction() {
         ToolWindowManager.getInstance(project)
             .getToolWindow(JsonToolWindowService.TOOL_WINDOW_ID)
             ?.show(null)
-    }
-
-    /**
-     * 获取当前代码编辑器、运行控制台或终端中的选中文本。
-     *
-     * @param event IDEA 动作系统提供的数据上下文
-     * @return 当前选中的文本；没有有效选区时返回 null
-     */
-    private fun getSelectedText(event: AnActionEvent): String? {
-        // 代码编辑器和基于 Editor 实现的控制台可以直接读取选区，无需触碰系统剪贴板。
-        val editorSelectedText = event.getData(CommonDataKeys.EDITOR)
-            ?.selectionModel
-            ?.selectedText
-        if (!editorSelectedText.isNullOrBlank()) {
-            return editorSelectedText
-        }
-
-        // 传统终端不一定暴露 Editor，但会通过 CopyProvider 提供与 IDEA“复制”动作相同的选区内容。
-        val copyProvider = event.getData(PlatformDataKeys.COPY_PROVIDER) ?: return null
-        if (!copyProvider.isCopyEnabled(event.dataContext)) {
-            return null
-        }
-
-        val copyPasteManager = CopyPasteManager.getInstance()
-        // 读取前保存原剪贴板对象，确保快捷键不会破坏用户之前复制的内容。
-        val previousClipboardContent = copyPasteManager.contents
-
-        return try {
-            // IDEA 的复制提供器会同步写入当前选区，适用于终端、控制台等非 Editor 组件。
-            copyProvider.performCopy(event.dataContext)
-            copyPasteManager.getContents<String>(DataFlavor.stringFlavor)
-        } finally {
-            // 恢复快捷键执行前的内容；原剪贴板为空时恢复为空字符串，避免终端日志残留在剪贴板。
-            copyPasteManager.setContents(previousClipboardContent ?: StringSelection(""))
-        }
     }
 }

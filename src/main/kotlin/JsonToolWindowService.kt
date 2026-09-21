@@ -52,10 +52,13 @@ import javax.swing.KeyStroke
 internal class JsonToolWindowService(private val project: Project) : Disposable {
     companion object {
         /** plugin.xml 中注册的工具窗唯一标识。 */
-        const val TOOL_WINDOW_ID = "JsonAssistant"
+        const val TOOL_WINDOW_ID = "AutoFormatter"
 
         /** plugin.xml 中注册的工具窗格式化动作标识。 */
         private const val FORMAT_CURRENT_JSON_ACTION_ID = "com.LazeroX.FormatCurrentJsonAction"
+
+        /** plugin.xml 中注册的工具窗 Proto 格式化动作标识。 */
+        private const val FORMAT_CURRENT_PROTO_ACTION_ID = "com.LazeroX.FormatCurrentProtoAction"
 
         /** plugin.xml 中注册的工具窗复制动作标识。 */
         private const val COPY_JSON_ACTION_ID = "com.LazeroX.CopyJsonAction"
@@ -69,15 +72,31 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
         // Object 折叠后仍保留花括号语义，省略号用于表示内部内容已隐藏。
         private const val OBJECT_FOLD_PLACEHOLDER = "{…}"
 
+        // ProtoFormatter 每深入一层固定增加两个空格，折叠扫描依靠同一约定识别直接子字段。
+        private const val PROTO_INDENT_SIZE = 2
+
     }
 
     /**
-     * JSON Object 或 Array 的可折叠范围及折叠占位符。
+     * 编辑器中 JSON 结构或 Proto 父字段的可折叠范围及折叠占位符。
      *
-     * @property textRange 包含开始和结束括号的完整文本范围
-     * @property placeholder 折叠后展示的 `{…}` 或包含元素数量的 `[...,x个]`
+     * @property textRange 需要由 FoldingModel 隐藏的完整文本范围
+     * @property placeholder 折叠后展示的 JSON 结构提示或 Proto 直接子字段数量
      */
-    private data class JsonFoldRange(val textRange: TextRange, val placeholder: String)
+    private data class EditorFoldRange(val textRange: TextRange, val placeholder: String)
+
+    /**
+     * 扫描 Proto 格式化文本时保存单行的偏移量及缩进信息。
+     *
+     * @property contentEndOffset 当前行正文结束偏移量，不包含换行符
+     * @property indentation 当前行开头的半角空格数量
+     * @property isParentField 当前行是否为可包含下级字段的 `(pb)` 父字段
+     */
+    private data class ProtoLine(
+        val contentEndOffset: Int,
+        val indentation: Int,
+        val isParentField: Boolean
+    )
 
     /**
      * 可通过意图动作展开的字符串子 JSON。
@@ -207,11 +226,11 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
     }
 
     /**
-     * 将来自代码编辑器或终端选区的格式化 JSON 写入工具窗。
+     * 将来自代码编辑器、控制台或终端选区的格式化结果写入工具窗。
      *
-     * @param formattedJson 已通过语法校验并完成缩进的 JSON 文本
+     * @param formattedText 已完成格式化的 JSON 或 Proto 字段结构文本
      */
-    fun setFormattedText(formattedJson: String) {
+    fun setFormattedText(formattedText: String) {
         // 可撤销写命令既满足 Document 的线程约束，也会把本次整体替换加入 IDEA 撤销栈。
         WriteCommandAction.runWriteCommandAction(
             project,
@@ -219,7 +238,8 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
             null,
             Runnable {
                 // 一次 setText 对应一次用户可理解的 JSON 操作，按 Ctrl+Z 可完整恢复旧内容。
-                jsonDocument.setText(formattedJson)
+                // JSON 与 Proto 共用同一个结果文档，使两个快捷键保持一致的查看、复制和撤销体验。
+                jsonDocument.setText(formattedText)
             }
         )
         // 光标和视口回到开头，打开工具窗时优先看到 JSON 的顶层结构。
@@ -401,17 +421,28 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
     }
 
     /**
-     * 创建与 IDEA 内置工具窗一致的 JSON 操作工具栏。
+     * 将工具窗编辑器中的完整内容按十六进制 Proto 数据格式化并写回。
+     */
+    fun formatCurrentProtoText() {
+        // 工具栏按钮处理完整文档，避免用户还需要手动全选后才能格式化 Proto。
+        val formattedProto = ProtoFormatter.format(jsonDocument.text) ?: return
+        // 仅成功结果进入可撤销写入流程；解析失败时输入框中的待格式化数据保持原样。
+        setFormattedText(formattedProto)
+    }
+
+    /**
+     * 创建与 IDEA 内置工具窗一致的格式化操作工具栏。
      *
-     * 格式化、复制和压缩动作复用 plugin.xml 中注册的动作，确保工具栏入口与原业务方法保持一致；
+     * JSON/Proto 格式化、复制和压缩动作复用 plugin.xml 中注册的动作，确保工具栏入口与业务方法一致；
      * 排序动作继续使用专属图标，清晰区分 A-Z 与 Z-A 两种方向。
      *
-     * @return 包含格式化、复制、压缩以及升降序按钮的横向工具栏组件
+     * @return 包含 JSON/Proto 格式化、复制、压缩以及升降序按钮的横向工具栏组件
      */
     private fun createOperationToolbar(): JComponent {
         val actionManager = ActionManager.getInstance()
-        // 三个动作均由当前插件描述文件注册；缺失代表插件配置损坏，应在创建工具窗时立即暴露。
+        // 四个动作均由当前插件描述文件注册；缺失代表插件配置损坏，应在创建工具窗时立即暴露。
         val formatAction = requireNotNull(actionManager.getAction(FORMAT_CURRENT_JSON_ACTION_ID))
+        val formatProtoAction = requireNotNull(actionManager.getAction(FORMAT_CURRENT_PROTO_ACTION_ID))
         val copyAction = requireNotNull(actionManager.getAction(COPY_JSON_ACTION_ID))
         val minifyAction = requireNotNull(actionManager.getAction(MINIFY_JSON_ACTION_ID))
         val ascendingAction = object : DumbAwareAction(
@@ -443,8 +474,9 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
             }
         }
         val actionGroup = DefaultActionGroup().apply {
-            // 常用内容操作放在最前方，顺序与原右键菜单保持一致，降低入口迁移后的使用成本。
+            // 两种格式化入口相邻展示，让用户可以明确选择当前输入内容的数据格式。
             add(formatAction)
+            add(formatProtoAction)
             add(copyAction)
             add(minifyAction)
             addSeparator()
@@ -452,7 +484,7 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
             add(descendingAction)
         }
         val toolbar = actionManager.createActionToolbar(
-            "AutoJson.OperationToolbar",
+            "AutoFormatter.OperationToolbar",
             actionGroup,
             true
         )
@@ -496,7 +528,7 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
         delimiterPairs = findJsonDelimiterPairs(jsonText)
         delimiterPairsModificationStamp = jsonDocument.modificationStamp
         refreshMatchedDelimiterHighlight()
-        rebuildJsonFoldRegions(jsonText)
+        rebuildFoldRegions(jsonText)
     }
 
     /**
@@ -819,12 +851,14 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
     }
 
     /**
-     * 重新创建多行 JSON Object 和 Array 的折叠区间。
+     * 重新创建多行 JSON 结构以及 Proto 父字段的折叠区间。
      *
-     * @param jsonText 当前编辑器中的 JSON 文本
+     * @param jsonText 当前编辑器中的完整文本
      */
-    private fun rebuildJsonFoldRegions(jsonText: String) {
-        val foldRanges = findMultilineJsonFoldRanges(jsonText).sortedBy { it.textRange.startOffset }
+    private fun rebuildFoldRegions(jsonText: String) {
+        val foldRanges = (
+            findMultilineJsonFoldRanges(jsonText) + findProtoFoldRanges(jsonText)
+            ).sortedBy { foldRange -> foldRange.textRange.startOffset }
         jsonEditor.foldingModel.runBatchFoldingOperation {
             // 文档变化后旧偏移量已经失效，需要先移除旧区间再按新文本重新创建。
             jsonEditor.foldingModel.allFoldRegions.forEach(jsonEditor.foldingModel::removeFoldRegion)
@@ -844,9 +878,9 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
      * @param jsonText 当前编辑器中的 JSON 文本
      * @return 可安全注册到 FoldingModel 的 Object 与 Array 折叠范围
      */
-    private fun findMultilineJsonFoldRanges(jsonText: String): List<JsonFoldRange> {
+    private fun findMultilineJsonFoldRanges(jsonText: String): List<EditorFoldRange> {
         val openingDelimiters = ArrayDeque<OpeningDelimiter>()
-        val foldRanges = mutableListOf<JsonFoldRange>()
+        val foldRanges = mutableListOf<EditorFoldRange>()
         var inString = false
         var escaped = false
 
@@ -903,7 +937,7 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
         closingCharacter: Char,
         closingOffset: Int,
         openingDelimiters: ArrayDeque<OpeningDelimiter>,
-        foldRanges: MutableList<JsonFoldRange>
+        foldRanges: MutableList<EditorFoldRange>
     ) {
         if (openingDelimiters.isEmpty()) {
             return
@@ -928,10 +962,99 @@ internal class JsonToolWindowService(private val project: Project) : Disposable 
         } else {
             createArrayFoldPlaceholder(jsonText, openingDelimiter, closingOffset)
         }
-        foldRanges += JsonFoldRange(
+        foldRanges += EditorFoldRange(
             TextRange(openingDelimiter.offset, endOffset),
             placeholder
         )
+    }
+
+    /**
+     * 根据 ProtoFormatter 输出的缩进层级创建父字段折叠区间。
+     *
+     * 折叠区间从父字段行末开始，到最后一个后代字段正文结束；父字段本身始终可见。
+     * 占位符中的数量只统计比父字段多一级缩进的直接子字段，孙级字段不会重复计数。
+     *
+     * @param protoText 当前编辑器中的完整文本
+     * @return 所有拥有下级字段的 `(pb)` 父字段折叠范围
+     */
+    private fun findProtoFoldRanges(protoText: String): List<EditorFoldRange> {
+        val protoLines = parseProtoLines(protoText)
+        val foldRanges = mutableListOf<EditorFoldRange>()
+
+        protoLines.forEachIndexed { parentIndex, parentLine ->
+            if (!parentLine.isParentField) {
+                return@forEachIndexed
+            }
+
+            var directChildCount = 0
+            var lastDescendantEndOffset = parentLine.contentEndOffset
+            for (childIndex in parentIndex + 1 until protoLines.size) {
+                val childLine = protoLines[childIndex]
+                // 回到相同或更浅缩进时，说明当前父字段的后代范围已经结束。
+                if (childLine.indentation <= parentLine.indentation) {
+                    break
+                }
+
+                lastDescendantEndOffset = childLine.contentEndOffset
+                if (childLine.indentation == parentLine.indentation + PROTO_INDENT_SIZE) {
+                    // 只统计直接子字段；更深缩进属于某个子字段的后代。
+                    directChildCount++
+                }
+            }
+
+            if (directChildCount == 0 || lastDescendantEndOffset <= parentLine.contentEndOffset) {
+                // 空嵌套消息没有可隐藏正文，不创建无意义的折叠标记。
+                return@forEachIndexed
+            }
+
+            foldRanges += EditorFoldRange(
+                TextRange(parentLine.contentEndOffset, lastDescendantEndOffset),
+                "...${directChildCount}个"
+            )
+        }
+        return foldRanges
+    }
+
+    /**
+     * 把完整文本拆分为保留绝对偏移量的 Proto 行信息。
+     *
+     * @param text 当前编辑器中的完整文本
+     * @return 每一行的正文边界、缩进和父字段标记
+     */
+    private fun parseProtoLines(text: String): List<ProtoLine> {
+        val lines = mutableListOf<ProtoLine>()
+        var lineStartOffset = 0
+
+        while (lineStartOffset < text.length) {
+            var lineEndOffset = lineStartOffset
+            // 同时兼容 LF 与 CRLF；正文边界停在第一个换行字符之前。
+            while (lineEndOffset < text.length && text[lineEndOffset] != '\n' && text[lineEndOffset] != '\r') {
+                lineEndOffset++
+            }
+
+            var contentOffset = lineStartOffset
+            while (contentOffset < lineEndOffset && text[contentOffset] == ' ') {
+                contentOffset++
+            }
+            val indentation = contentOffset - lineStartOffset
+            val lineContent = text.substring(contentOffset, lineEndOffset)
+            lines += ProtoLine(
+                contentEndOffset = lineEndOffset,
+                indentation = indentation,
+                // 格式化器使用 `(pb):` 唯一标识嵌套消息，避免普通字符串中的 `pb` 被误判。
+                isParentField = lineContent.startsWith("[") && lineContent.endsWith("](pb):")
+            )
+
+            // 跳过当前换行序列后继续扫描；CRLF 必须作为一个整体跨过。
+            lineStartOffset = lineEndOffset
+            if (lineStartOffset < text.length && text[lineStartOffset] == '\r') {
+                lineStartOffset++
+            }
+            if (lineStartOffset < text.length && text[lineStartOffset] == '\n') {
+                lineStartOffset++
+            }
+        }
+        return lines
     }
 
     /**

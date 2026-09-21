@@ -1,6 +1,6 @@
 import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
 
-rootProject.name = "Auto-Json"
+rootProject.name = "Auto-Formatter"
 
 pluginManagement {
     plugins {

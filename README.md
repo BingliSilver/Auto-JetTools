@@ -1,15 +1,17 @@
-# Auto-Json
+# Auto-Formatter
 
 <p align="center">
-  <img src="src/main/resources/META-INF/pluginIcon@2x.png" width="80" height="80" alt="Auto-Json Logo">
+  <img src="src/main/resources/META-INF/pluginIcon@2x.png" width="80" height="80" alt="Auto-Formatter Logo">
 </p>
 
-Auto-Json 是一个 IntelliJ IDEA JSON 辅助插件。它可以把代码编辑器、运行控制台或终端日志中选中的 JSON 快速格式化到右侧工具窗，也支持在工具窗中直接输入和编辑 JSON。
+Auto-Formatter 是一个 IntelliJ IDEA JSON 与 Proto 格式化插件。它可以把代码编辑器、运行控制台或终端日志中选中的 JSON 或十六进制 Proto 数据快速格式化到右侧工具窗，也支持在工具窗中直接输入和编辑 JSON。
 
 ## 功能
 
-- 在 IDEA 右侧提供“JSON 序列化”工具窗。
+- 在 IDEA 右侧提供“Formatter”工具窗。
 - 选中代码、运行日志或终端日志后，按 `Alt+K` 格式化到右侧工具窗。
+- 选中十六进制 Protobuf wire 数据后，按 `Alt+L` 输出无 schema 的字段结构。
+- 工具窗顶部提供“格式化 Proto”按钮，可直接格式化输入框中的完整十六进制内容。
 - 支持普通 JSON Object、Array 以及基础 JSON 值。
 - 支持带外层引号的转义 JSON，例如 `"{\"code\":200}"`。
 - 支持日志中缺少外层引号但仍保留内部转义的 JSON，例如 `{\"code\":200}`。
@@ -29,13 +31,30 @@ Auto-Json 是一个 IntelliJ IDEA JSON 辅助插件。它可以把代码编辑�
 
 1. 在代码编辑器、运行控制台或终端中选中 JSON 文本。
 2. 按下 `Alt+K`。
-3. 插件会自动打开右侧“JSON 序列化”工具窗并显示格式化结果。
+3. 插件会自动打开右侧“Formatter”工具窗并显示格式化结果。
 
 如果快捷键与本地 Keymap 冲突，可以在 IDEA 的 `Settings | Keymap` 中搜索“格式化 JSON 到侧边栏”进行修改。
 
+### 从代码或终端格式化 Proto
+
+1. 在代码编辑器、运行控制台或终端中选中十六进制 Protobuf wire 数据。
+2. 按下 `Alt+L`。
+3. 插件会自动打开右侧工具窗，并按字段编号输出整数、字符串、嵌套消息或字节字段。
+
+例如，选中 `08 96 01 12 03 66 6f 6f` 后会输出：
+
+```text
+[1](i):150
+[2](s):foo
+```
+
+十六进制内容前后可以包一层英文双引号，例如 `"08 96 01 12 03 66 6f 6f"` 与上述输入等价。
+
+如果快捷键与本地 Keymap 冲突，可以在 IDEA 的 `Settings | Keymap` 中搜索“格式化 Proto 到侧边栏”进行修改。
+
 ### 在工具窗中格式化
 
-1. 打开右侧“JSON 序列化”工具窗。
+1. 打开右侧“Formatter”工具窗。
 2. 在编辑区域粘贴或输入 JSON。
 3. 在输入框中点击右键，选择“格式化 JSON”。
 4. 需要复制完整结果时，在右键菜单中选择“一键复制”。
@@ -43,6 +62,8 @@ Auto-Json 是一个 IntelliJ IDEA JSON 辅助插件。它可以把代码编辑�
 右键菜单中的 `Minify JSON` 可以移除缩进和换行，将当前内容转换为单行 JSON。
 
 使用编辑器上方的 A-Z 或 Z-A 小图标按钮，可以递归排序每一层 Object 的同级 key。鼠标移到按钮上会显示对应方向说明；排序后的结果会自动格式化并写回输入框，Array 的元素位置不会被调整。需要恢复排序前内容时可按 `Ctrl+Z`。
+
+点击工具窗顶部的“格式化 Proto”按钮，可以直接格式化输入框中的完整十六进制 Protobuf wire 数据。输出中的每个 `(pb)` 父字段都可以折叠，折叠后显示 `...x个`，其中 `x` 表示该父字段的直接子字段数量。
 
 ### 展开字符串子 JSON
 
@@ -146,26 +167,30 @@ macOS / Linux：
 
 ```text
 src/main/kotlin/
+├── FormatCurrentProtoAction.kt  工具窗顶部 Proto 格式化按钮动作
 ├── FormatJsonAction.kt          Alt+K 动作与编辑器/终端选区读取
+├── FormatProtoAction.kt         Alt+L 动作与 Proto 格式化结果写入
 ├── FormatCurrentJsonAction.kt   输入框右键格式化动作
 ├── CopyJsonAction.kt            输入框右键一键复制动作
 ├── JsonFormatter.kt             普通 JSON 与转义 JSON 解析、格式化
 ├── JsonToolWindowFactory.kt     右侧工具窗入口
 ├── JsonToolWindowService.kt     JSON 编辑器、语法配色、结构折叠与一键复制
 ├── MinifyJsonAction.kt          结果框右键单行压缩动作
-└── MyMessageBundle.kt           国际化消息读取
+├── MyMessageBundle.kt           国际化消息读取
+├── ProtoFormatter.kt            无 schema 的 Protobuf wire 数据解析与格式化
+└── SelectedTextReader.kt        JSON、Proto 快捷键共用的选区读取
 
 src/main/resources/
 ├── META-INF/plugin.xml          插件、工具窗和快捷键注册
 ├── META-INF/pluginIcon*.png     插件 Logo
-├── icons/autoJson*.png          工具窗 Logo
+├── icons/autoFormatter*.svg     工具窗 Logo
 └── messages/                    界面文本
 ```
 
 ## 主要配置
 
 - Gradle Group：`com.LazeroX`
-- 插件 ID：`com.LazeroX.Auto-Json`
-- 插件名称：`Auto-Json`
-- 工具窗 ID：`JsonAssistant`
-- 默认快捷键：`Alt+K`
+- 插件 ID：`com.LazeroX.Auto-Formatter`
+- 插件名称：`Auto-Formatter`
+- 工具窗 ID：`AutoFormatter`
+- 默认快捷键：JSON `Alt+K`，Proto `Alt+L`

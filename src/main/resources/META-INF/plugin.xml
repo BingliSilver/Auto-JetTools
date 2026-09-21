@@ -1,21 +1,21 @@
 <!-- Plugin Configuration File. Read more: https://plugins.jetbrains.com/docs/intellij/plugin-configuration-file.html -->
 <idea-plugin>
     <!-- Unique identifier of the plugin. It should be FQN. It cannot be changed between the plugin versions. -->
-    <id>com.LazeroX.Auto-Json</id>
+    <id>com.LazeroX.Auto-Formatter</id>
 
     <!-- Public plugin name should be written in Title Case.
      Guidelines: https://plugins.jetbrains.com/docs/marketplace/best-practices-for-listing.html#plugin-name -->
-    <name>Auto-Json</name>
+    <name>Auto-Formatter</name>
 
     <!-- A displayed Vendor name or Organization ID displayed on the Plugins Page. -->
     <vendor>LazeroX</vendor>
 
     <!-- Description of the plugin displayed on the Plugin Page and IDE Plugin Manager. -->
     <description><![CDATA[
-        Auto-Json is a JSON assistant for IntelliJ IDEA that formats, minifies, sorts, folds, and copies JSON in a right-side tool window.<br>
-        支持在 IDEA 右侧工具窗中输入并格式化 JSON，也可以通过快捷键将代码或终端日志中
-        选中的 JSON 格式化后输出到工具窗，方便开发过程中快速校验、阅读和复制 JSON。<br>
-        默认快捷键：<code>Alt+K</code>
+        Auto-Formatter is a JSON and Proto formatting assistant for IntelliJ IDEA.<br>
+        支持在 IDEA 右侧工具窗中输入并格式化 JSON 或十六进制 Proto 数据，也可以通过快捷键将代码、
+        运行控制台或终端日志中的选中内容格式化后输出到工具窗，方便快速校验、阅读和复制。<br>
+        默认快捷键：JSON <code>Alt+K</code>，Proto <code>Alt+L</code>
         ]]></description>
 
     <!-- Product and plugin compatibility requirements.
@@ -28,10 +28,10 @@
          Read more: https://plugins.jetbrains.com/docs/intellij/plugin-extension-points.html -->
     <extensions defaultExtensionNs="com.intellij">
         <!-- anchor="right" 保证 JSON 工具窗默认显示在 IDEA 右侧栏。 -->
-        <toolWindow id="JsonAssistant"
+        <toolWindow id="AutoFormatter"
                     anchor="right"
                     factoryClass="com.LazeroX.JsonToolWindowFactory"
-                    icon="/icons/autoJson.svg"/>
+                    icon="/icons/autoFormatter.svg"/>
     </extensions>
 
     <actions>
@@ -41,6 +41,11 @@
                 text="格式化 JSON"
                 description="格式化当前输入框中的完整 JSON"
                 icon="AllIcons.Actions.ReformatCode"/>
+        <action id="com.LazeroX.FormatCurrentProtoAction"
+                class="com.LazeroX.FormatCurrentProtoAction"
+                text="格式化 Proto"
+                description="将当前输入框中的十六进制 Proto 数据格式化为字段结构"
+                icon="AllIcons.Actions.ShowAsTree"/>
         <action id="com.LazeroX.CopyJsonAction"
                 class="com.LazeroX.CopyJsonAction"
                 text="一键复制"
@@ -59,6 +64,13 @@
                 description="将代码或终端日志中选中的 JSON 格式化到右侧工具窗">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
             <keyboard-shortcut keymap="$default" first-keystroke="alt K"/>
+        </action>
+        <action id="com.LazeroX.FormatProtoAction"
+                class="com.LazeroX.FormatProtoAction"
+                text="格式化 Proto 到侧边栏"
+                description="将代码或终端日志中选中的十六进制 Proto 数据格式化到右侧工具窗">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <keyboard-shortcut keymap="$default" first-keystroke="alt L"/>
         </action>
     </actions>
 
