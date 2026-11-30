@@ -5,7 +5,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonPrimitive
 import com.google.gson.Strictness
 import com.intellij.psi.PsiArrayType
-import com.intellij.codeInsight.AnnotationUtil
+import com.intellij.openapi.module.ModuleUtilCore
 import com.intellij.psi.PsiClassType
 import com.intellij.psi.PsiEnumConstant
 import com.intellij.psi.PsiMethod
@@ -24,7 +24,7 @@ internal data class JavaMethodTarget(
     val isPublic: Boolean,
     val isStatic: Boolean,
     val returnsVoid: Boolean,
-    val springService: Boolean,
+    val moduleName: String?,
     val sourceMethod: SmartPsiElementPointer<PsiMethod>
 ) {
     val key = "$owner#$name(${parameters.joinToString(",") { it.raw }})"
@@ -98,7 +98,7 @@ internal data class JavaMethodTarget(
             return JavaMethodTarget(
                 owner, method.name, parameters, method.hasModifierProperty(PsiModifier.PUBLIC),
                 method.hasModifierProperty(PsiModifier.STATIC), method.returnType == PsiType.VOID,
-                method.containingClass?.let { AnnotationUtil.isAnnotated(it, "org.springframework.stereotype.Service", 0) } == true,
+                ModuleUtilCore.findModuleForPsiElement(method)?.name,
                 SmartPointerManager.createPointer(method)
             )
         }

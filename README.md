@@ -30,8 +30,8 @@ Auto-JetTools 是一个 IntelliJ IDEA 工具插件，提供 JSON／Proto 格式�
 
 ### 调用运行中的 Java 或 Spring Boot 服务
 
-1. 安装插件后，用 IDEA 的 **Application** 或 **Spring Boot** 配置重新 Run 或 Debug 本地 Spring Boot 3（Jackson 2）服务一次。应用就绪后，`@Service` 类已实例化的单例可直接调用实例方法，包括 `private` 方法，无需断点或手动登记。普通 Java 应用也可使用下面的手动登记或 Debug 调用方式。
-2. 在项目源码的方法声明或方法体上右键，选择 **在 Auto-JetTools 中调用 Java 方法**，然后选择对应的服务和 PID。
+1. 安装插件后，用 IDEA 的 **Application** 或 **Spring Boot** 配置重新 Run 或 Debug 本地 Spring Boot 2 或 3（Jackson 2）服务一次。应用就绪后，可直接调用静态方法，以及能唯一匹配 Spring Bean 的实例方法（包括 Controller、Service、Repository、Component 和 `@Bean` 注册的对象）。可从实现类、接口或父类的方法声明进入，普通实例与固定目标代理也支持 `private` 方法，无需断点或手动登记。普通 Java 应用也可使用下面的手动登记或 Debug 调用方式。
+2. 在项目源码的方法声明或方法体上右键，选择 **在 Auto-JetTools 中调用 Java 方法**。插件优先匹配源码所在模块，并记住手选的运行配置。同一范围内只有一个进程或只有一个已就绪的调用通道时会自动选中，多个候选仍无法区分时可按 PID 选择。
 3. 点击参数名切换编辑器。`add(int left, int right)` 可以在 `left` 填 `7`，在 `right` 填 `5`。字符串直接填原文，数组填 JSON 数组。对象页直接粘贴对象本身，例如 `generalEvent` 页填 `{"eventType":"Login","data":{"accountType":"WeCom_HD"}}`。零参数方法可直接调用。
 4. 点击 **调用**。业务方法在服务进程中执行，结果区显示返回值或业务异常。网络等待上限为 30 秒，超时后业务方法可能继续执行。
 
@@ -41,7 +41,7 @@ Auto-JetTools 是一个 IntelliJ IDEA 工具插件，提供 JSON／Proto 格式�
 
 #### 接入目标应用
 
-`runtime` 是一个 Java 17+ 本地开发组件。运行 `gradlew :runtime:jar` 后可取得 `runtime/build/libs/auto-jettools-runtime-1.0.0.jar`。在本机 Maven 仓库安装它，或将该 JAR 加入目标应用的开发运行类路径。
+`runtime` 是一个 Java 8+ 本地开发组件（Spring Boot 3 应用本身需要 Java 17+）。运行 `gradlew :runtime:jar` 后可取得 `runtime/build/libs/auto-jettools-runtime-1.0.0.jar`。在本机 Maven 仓库安装它，或将该 JAR 加入目标应用的开发运行类路径。
 
 ```powershell
 mvn install:install-file "-Dfile=runtime/build/libs/auto-jettools-runtime-1.0.0.jar" "-DgroupId=com.lazerox.jettools" "-DartifactId=auto-jettools-runtime" "-Dversion=1.0.0" "-Dpackaging=jar"

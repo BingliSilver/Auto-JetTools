@@ -1,6 +1,7 @@
 package com.lazerox.jettools;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationListener;
@@ -19,14 +20,20 @@ public final class BootInvocationListener implements ApplicationListener<Applica
     public synchronized void onApplicationEvent(ApplicationEvent event) {
         if (!Boolean.getBoolean("auto.jettools.local.spring")) return;
         try {
-            if (event instanceof ApplicationReadyEvent ready && server == null) {
-                ConfigurableApplicationContext context = ready.getApplicationContext();
+            if (event instanceof ApplicationReadyEvent && server == null) {
+                ConfigurableApplicationContext context = ((ApplicationReadyEvent) event).getApplicationContext();
                 if (context.getParent() != null) return;
-                ObjectMapper mapper = context.getBeanProvider(ObjectMapper.class).getIfUnique();
-                if (mapper == null) mapper = new ObjectMapper().findAndRegisterModules();
+                ObjectMapper mapper;
+                try {
+                    // 按类型查找会沿用应用的主 ObjectMapper，兼容 Spring 5.0 的容器接口。
+                    mapper = context.getBean(ObjectMapper.class);
+                } catch (NoSuchBeanDefinitionException unavailable) {
+                    // 应用未配置映射器或多个候选没有主实例时，使用本地调用专用映射器。
+                    mapper = new ObjectMapper().findAndRegisterModules();
+                }
                 server = new LocalMethodServer(mapper).startSpring(new SpringBeanMethods(context));
                 owner = context;
-            } else if (event instanceof ContextClosedEvent closed && closed.getApplicationContext() == owner && server != null) {
+            } else if (event instanceof ContextClosedEvent && ((ContextClosedEvent) event).getApplicationContext() == owner && server != null) {
                 server.close();
                 server = null;
                 owner = null;

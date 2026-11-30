@@ -9,6 +9,7 @@ import com.intellij.execution.ExecutionListener
 import com.intellij.execution.ExecutionManager
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.runners.ExecutionEnvironment
+import com.intellij.ide.util.PropertiesComponent
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
@@ -112,6 +113,11 @@ internal class JavaInvocationTabs(private val project: Project, private val pare
 private class JavaInvocationPanel(private val project: Project, private val method: JavaMethodTarget) :
     JBPanel<JavaInvocationPanel>(BorderLayout()), Disposable {
     private val sessions = ComboBox<LocalInvocationClient>()
+    private val preferenceKey = "autoJetTools.invocation.service.${method.moduleName ?: method.owner}"
+    private var refreshing = false
+    private var manualSelection: LocalInvocationClient? = null
+    // 运行描述符和 Spring 就绪信息可能在进程启动通知之后才出现。
+    private val sessionTimer = javax.swing.Timer(1500) { if (isShowing && !invoking && !sessions.isPopupVisible) refreshSessions() }
     private val runButton = JButton("调用", AllIcons.Actions.Execute)
     private val generateButton = JButton("AI 生成参数")
     private var generating = false
@@ -138,7 +144,13 @@ private class JavaInvocationPanel(private val project: Project, private val meth
             if ((event.propertyName == EditorEx.PROP_FONT_SIZE_2D || event.propertyName == EditorEx.PROP_FONT_SIZE) &&
                 event.source === FileEditorManager.getInstance(project).selectedTextEditor) refreshEditorFonts()
         }, this)
-        sessions.addActionListener { updateControls() }
+        sessions.addActionListener {
+            if (!refreshing) {
+                manualSelection = sessions.selectedItem as? LocalInvocationClient
+                manualSelection?.let { PropertiesComponent.getInstance(project).setValue(preferenceKey, it.name) }
+            }
+            updateControls()
+        }
         // 首次启动的运行描述符可能晚于 processStarted 注册，展开列表时再对齐一次。
         sessions.addPopupMenuListener(object : PopupMenuListener {
             override fun popupMenuWillBecomeVisible(event: PopupMenuEvent) = refreshSessions()
@@ -180,6 +192,8 @@ private class JavaInvocationPanel(private val project: Project, private val meth
             override fun processTerminated(executorId: String, env: ExecutionEnvironment, handler: ProcessHandler, exitCode: Int) = onUi(::refreshSessions)
         })
         refreshSessions()
+        updateControls()
+        sessionTimer.start()
     }
 
     /** 每页保留独立输入控件，调用时读取当前选项或文本。 */
@@ -280,11 +294,21 @@ private class JavaInvocationPanel(private val project: Project, private val meth
 
     /** 刷新当前项目的服务列表，进程仍然存活时保留用户原先选中的服务。 */
     private fun refreshSessions() {
-        val previous = sessions.selectedItem as? LocalInvocationClient
         val available = LocalInvocationClient.sessions(project)
-        if ((0 until sessions.itemCount).map(sessions::getItemAt) != available) {
+        val remembered = PropertiesComponent.getInstance(project).getValue(preferenceKey)
+        val moduleMatches = available.filter { method.moduleName in it.modules }
+        val candidates = moduleMatches.ifEmpty { available }
+        val selected = manualSelection?.takeIf(available::contains)
+            ?: candidates.singleOrNull { it.name == remembered }
+            ?: candidates.singleOrNull()
+            ?: candidates.singleOrNull { it.hasSpringSession() || (method.isPublic && it.hasRuntimeSession()) }
+        if ((0 until sessions.itemCount).map(sessions::getItemAt) == available && sessions.selectedItem == selected) return
+        refreshing = true
+        try {
             sessions.model = DefaultComboBoxModel(available.toTypedArray())
-            sessions.selectedItem = previous?.takeIf(available::contains) ?: available.singleOrNull()
+            sessions.selectedItem = selected
+        } finally {
+            refreshing = false
         }
         updateControls()
     }
@@ -320,35 +344,36 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         invoking = true
         updateControls()
         result.text = ""
-        // 已登记的公开方法优先走原通道；Service 实例方法走 Spring 通道，其他场景使用调试器。
-        val registered = method.isPublic && session.hasRuntimeSession()
-        val spring = !registered && method.springService && !method.isStatic && session.hasSpringSession()
-        if (!registered && !spring) {
+        ApplicationManager.getApplication().executeOnPooledThread {
             try {
-                DebugInvocationClient.invoke(project, session, method, arguments)
-                    .orTimeout(30, TimeUnit.SECONDS)
-                    .whenComplete { value, error ->
-                        val message = when (error) {
-                            null -> formatResult(value)
-                            is TimeoutException -> "等待调试器返回结果超时，方法可能仍在执行。"
-                            else -> error.message ?: error.javaClass.simpleName
-                        }
-                        finishInvocation(message)
-                    }
+                // 只在服务明确返回“方法未找到”时回退，业务异常和超时不能触发重复执行。
+                val registered = if (method.isPublic && session.hasRuntimeSession()) session.invoke(method.key, arguments, false) else null
+                val value = registered ?: if (session.hasSpringSession()) session.invoke(method.key, arguments, true) else null
+                if (value != null) finishInvocation(formatResult(value))
+                else onUi { invokeInDebugger(session, arguments) }
+            } catch (timeout: SocketTimeoutException) {
+                finishInvocation("等待结果超时，服务可能仍在执行。")
             } catch (error: Exception) {
                 finishInvocation(error.message ?: error.javaClass.simpleName)
             }
-            return
         }
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val message = try {
-                formatResult(session.invoke(method.key, arguments, spring))
-            } catch (timeout: SocketTimeoutException) {
-                "等待结果超时，服务可能仍在执行。"
-            } catch (error: Exception) {
-                error.message ?: error.javaClass.simpleName
-            }
-            finishInvocation(message)
+    }
+
+    /** 使用选中进程的调试上下文执行未绑定到本地组件的方法。 */
+    private fun invokeInDebugger(session: LocalInvocationClient, arguments: JsonArray) {
+        try {
+            DebugInvocationClient.invoke(project, session, method, arguments)
+                .orTimeout(30, TimeUnit.SECONDS)
+                .whenComplete { value, error ->
+                    val message = when (error) {
+                        null -> formatResult(value)
+                        is TimeoutException -> "等待调试器返回结果超时，方法可能仍在执行。"
+                        else -> error.message ?: error.javaClass.simpleName
+                    }
+                    finishInvocation(message)
+                }
+        } catch (error: Exception) {
+            finishInvocation(error.message ?: error.javaClass.simpleName)
         }
     }
 
@@ -361,6 +386,7 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         invoking = false
         result.text = message
         refreshSessions()
+        updateControls()
     }
 
     /** 忽略关闭页签后到达的服务通知或调用结果。 */
@@ -368,5 +394,8 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         ApplicationManager.getApplication().invokeLater { if (!disposed && !project.isDisposed) action() }
     }
 
-    override fun dispose() { disposed = true }
+    override fun dispose() {
+        disposed = true
+        sessionTimer.stop()
+    }
 }

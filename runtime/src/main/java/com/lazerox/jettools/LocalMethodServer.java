@@ -6,7 +6,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.management.RuntimeMXBean;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -14,12 +18,13 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HexFormat;
+import java.util.Base64;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -39,7 +44,7 @@ public final class LocalMethodServer implements AutoCloseable {
         this.mapper = Objects.requireNonNull(mapper);
         byte[] secret = new byte[32];
         new SecureRandom().nextBytes(secret);
-        token = HexFormat.of().formatHex(secret);
+        token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
     }
 
     /**
@@ -84,8 +89,12 @@ public final class LocalMethodServer implements AutoCloseable {
     /** 启动回环监听，并在用户目录原子发布本进程的连接信息。 */
     public synchronized LocalMethodServer start() throws IOException {
         if (server != null || (methods.isEmpty() && springMethods == null)) throw new IllegalStateException("请先登记方法，每个组件只启动一次");
-        Path dir = Files.createDirectories(Path.of(System.getProperty("user.home"), ".auto-jettools", "sessions"));
-        long pid = ProcessHandle.current().pid();
+        Path dir = Files.createDirectories(Paths.get(System.getProperty("user.home"), ".auto-jettools", "sessions"));
+        // Java 8 的 HotSpot/OpenJDK 以 PID@主机名标识 JVM，IDEA 按相同 PID 发现会话。
+        RuntimeMXBean runtime = ManagementFactory.getRuntimeMXBean();
+        String pidText = runtime.getName().split("@", 2)[0];
+        if (!pidText.matches("[0-9]+")) throw new IOException("无法识别当前 JVM 的进程号");
+        long pid = Long.parseLong(pidText);
         Path destination = dir.resolve(pid + (springMethods == null ? ".json" : ".spring.json"));
         Path temp = Files.createTempFile(dir, "session-", ".tmp");
         try {
@@ -94,7 +103,7 @@ public final class LocalMethodServer implements AutoCloseable {
             server.start();
             ObjectNode info = mapper.createObjectNode();
             info.put("port", server.getAddress().getPort()).put("token", token);
-            info.put("started", ProcessHandle.current().info().startInstant().orElseThrow().toEpochMilli());
+            info.put("jvmStarted", runtime.getStartTime());
             mapper.writeValue(temp.toFile(), info);
             Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             descriptor = destination;
@@ -107,9 +116,9 @@ public final class LocalMethodServer implements AutoCloseable {
         }
     }
 
-    /** 校验本进程的调用凭据，再按会话类型解析手动登记的方法或 Spring Service 方法。 */
+    /** 校验本进程的调用凭据，再按会话类型解析手动登记的方法或 Spring Bean 方法。 */
     private void handle(HttpExchange exchange) throws IOException {
-        try (exchange) {
+        try {
             String auth = exchange.getRequestHeaders().getFirst("Authorization");
             if (!"POST".equals(exchange.getRequestMethod()) || !"/invoke".equals(exchange.getRequestURI().getPath()) ||
                     auth == null || !MessageDigest.isEqual(auth.getBytes(StandardCharsets.UTF_8),
@@ -117,16 +126,20 @@ public final class LocalMethodServer implements AutoCloseable {
                 exchange.sendResponseHeaders(403, -1);
                 return;
             }
-            byte[] body = exchange.getRequestBody().readNBytes(MAX_BYTES + 1);
+            byte[] body = readRequest(exchange.getRequestBody());
             ObjectNode reply = mapper.createObjectNode();
             try {
                 if (body.length > MAX_BYTES) throw new IllegalArgumentException("参数超过 1 MiB");
                 JsonNode request = mapper.readTree(body);
                 String signature = request.path("method").asText();
                 Binding binding = springMethods == null ? methods.get(signature) : springMethods.resolve(signature);
-                if (binding == null) throw new IllegalArgumentException("服务没有登记此方法签名");
+                if (binding == null) {
+                    // 签名查找失败发生在执行之前，只有此时才允许客户端尝试其他通道。
+                    reply.put("unresolved", true);
+                    throw new IllegalArgumentException("当前服务未找到可调用的方法：" + signature);
+                }
                 JsonNode values = request.path("arguments");
-                Method source = binding.source();
+                Method source = binding.source;
                 if (!values.isArray() || values.size() != source.getParameterCount()) {
                     throw new IllegalArgumentException("参数数量与服务中的方法签名不一致");
                 }
@@ -138,7 +151,7 @@ public final class LocalMethodServer implements AutoCloseable {
                     }
                     args[i] = mapper.convertValue(values.get(i), mapper.constructType(source.getGenericParameterTypes()[i]));
                 }
-                Object value = binding.callable().invoke(binding.receiver(), args);
+                Object value = binding.callable.invoke(binding.receiver, args);
                 reply.set("value", mapper.valueToTree(value));
             } catch (Exception failure) {
                 Throwable cause = failure instanceof InvocationTargetException ? failure.getCause() : failure;
@@ -151,7 +164,21 @@ public final class LocalMethodServer implements AutoCloseable {
             exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
             exchange.sendResponseHeaders(200, response.length);
             exchange.getResponseBody().write(response);
+        } finally {
+            exchange.close();
         }
+    }
+
+    /** 最多读取上限加一个字节，以区分刚好满额与超限请求。 */
+    private static byte[] readRequest(InputStream input) throws IOException {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        while (body.size() <= MAX_BYTES) {
+            int count = input.read(buffer, 0, Math.min(buffer.length, MAX_BYTES + 1 - body.size()));
+            if (count < 0) break;
+            body.write(buffer, 0, count);
+        }
+        return body.toByteArray();
     }
 
     /** 服务停止时释放监听端口，并移除 IDEA 用于发现本次运行的连接信息。 */
@@ -164,7 +191,18 @@ public final class LocalMethodServer implements AutoCloseable {
     }
 
     /** 分别保存泛型参数所在的源码方法与代理上实际可执行的方法。 */
-    record Binding(Method source, Method callable, Object receiver) {}
+    static final class Binding {
+        final Method source;
+        final Method callable;
+        final Object receiver;
+
+        /** 同时保留泛型参数声明与调用目标，使代理方法也能使用业务类型转换参数。 */
+        Binding(Method source, Method callable, Object receiver) {
+            this.source = source;
+            this.callable = callable;
+            this.receiver = receiver;
+        }
+    }
 
     /** 由本地启动扩展创建独立会话，避免覆盖应用主动登记的调用入口。 */
     LocalMethodServer startSpring(SpringBeanMethods resolver) throws IOException {

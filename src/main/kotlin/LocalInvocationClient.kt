@@ -4,6 +4,8 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.intellij.execution.RunManager
+import com.intellij.execution.configurations.ModuleBasedConfiguration
 import com.intellij.execution.process.OSProcessHandler
 import com.intellij.execution.ui.RunContentManager
 import com.intellij.openapi.project.Project
@@ -14,7 +16,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /** 会话由当前项目的运行进程和启动时间共同标识，避免 PID 重用时选中旧服务。 */
-internal data class LocalInvocationClient(val name: String, val process: ProcessHandle) {
+internal data class LocalInvocationClient(val name: String, val process: ProcessHandle, val modules: Set<String>) {
     private val descriptor: Path
         get() = Path.of(System.getProperty("user.home"), ".auto-jettools", "sessions", "${process.pid()}.json")
 
@@ -27,11 +29,14 @@ internal data class LocalInvocationClient(val name: String, val process: Process
     fun hasRuntimeSession(): Boolean = process.isAlive && Files.isRegularFile(descriptor)
 
     /** 在后台连接服务登记的回环端口；每次点击只发送一次业务请求。 */
-    fun invoke(key: String, arguments: JsonArray, spring: Boolean): JsonElement {
+    fun invoke(key: String, arguments: JsonArray, spring: Boolean): JsonElement? {
         val file = if (spring) springDescriptor else descriptor
         require(process.isAlive && Files.isRegularFile(file)) { "本地调用组件会话已失效，请确认应用仍在运行并重新选择服务。" }
         val info = Files.newBufferedReader(file).use { JsonParser.parseReader(it).asJsonObject }
-        require(process.info().startInstant().orElseThrow().toEpochMilli() == info.get("started").asLong) { "服务已重启，请重新选择。" }
+        val processStarted = process.info().startInstant().orElseThrow().toEpochMilli()
+        // 老版本描述符记录操作系统启动时间。Java 8 运行时记录稍晚的 JVM 启动时间，旧 PID 的记录早于新进程。
+        val sameProcess = info.get("jvmStarted")?.let { it.asLong >= processStarted } ?: (info.get("started").asLong == processStarted)
+        require(sameProcess) { "服务已重启，请重新选择。" }
         val port = info.get("port").asInt
         require(port in 1..65535) { "无效的本地服务端口" }
         val payload = JsonObject().apply { addProperty("method", key); add("arguments", arguments) }
@@ -50,6 +55,7 @@ internal data class LocalInvocationClient(val name: String, val process: Process
             connection.outputStream.use { it.write(payload) }
             require(connection.responseCode == 200) { "本地服务返回 HTTP ${connection.responseCode}" }
             val reply = connection.inputStream.bufferedReader(Charsets.UTF_8).use { JsonParser.parseReader(it).asJsonObject }
+            if (reply.get("unresolved")?.asBoolean == true) return null
             reply.get("error")?.let { throw IllegalArgumentException(it.asString) }
             return requireNotNull(reply.get("value")) { "服务响应缺少返回值" }
         } finally {
@@ -63,7 +69,12 @@ internal data class LocalInvocationClient(val name: String, val process: Process
             .allDescriptors.mapNotNull { descriptor ->
                 val handler = descriptor.processHandler as? OSProcessHandler ?: return@mapNotNull null
                 if (handler.isProcessTerminated || handler.isProcessTerminating) return@mapNotNull null
-                LocalInvocationClient(descriptor.displayName, handler.process.toHandle())
+                val modules = RunManager.getInstance(project).allSettings.filter {
+                    it.name == descriptor.runConfigurationName && it.type.id == descriptor.runConfigurationTypeId
+                }.mapNotNull {
+                    (it.configuration as? ModuleBasedConfiguration<*, *>)?.configurationModule?.module?.name
+                }.toSet()
+                LocalInvocationClient(descriptor.displayName, handler.process.toHandle(), modules)
             }.distinctBy { it.process.pid() }
     }
 }

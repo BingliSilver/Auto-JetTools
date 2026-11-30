@@ -30,8 +30,8 @@ internal object DebugInvocationClient {
             val handler = candidate.runContentDescriptor.processHandler as? OSProcessHandler
             handler?.process?.pid() == target.process.pid() && !candidate.isStopped &&
                 candidate.debugProcess.editorsProvider.fileType == JavaFileType.INSTANCE
-        } ?: error("Spring Boot 3 的 @Service 实例方法可用 IDEA 重新 Run 或 Debug 服务后直接调用。其他方法可使用 Debug 断点或登记公开方法。")
-        check(session.isSuspended) { "未发现 Spring 本地调用通道。请用 IDEA 重新启动 Spring Boot 3 服务并等待启动完成。\n${pauseHint(method)}" }
+        } ?: error("Spring Boot 2 或 3 的 Spring Bean 方法和静态方法可用 IDEA 重新 Run 或 Debug 服务后直接调用。其他方法可使用 Debug 断点或登记公开方法。")
+        check(session.isSuspended) { "当前方法需要暂停的调试上下文。\n${pauseHint(method)}" }
         val frame = session.currentStackFrame ?: error(pauseHint(method))
         val evaluator = frame.evaluator ?: error(pauseHint(method))
         val completion = CompletableFuture<JsonElement>()

@@ -16,7 +16,7 @@ internal class SpringInvocationExtension : RunConfigurationExtension() {
         configuration: T, params: JavaParameters, runnerSettings: RunnerSettings?
     ) {
         val jars = params.classPath.pathList.map { Path.of(it).fileName?.toString().orEmpty() }
-        if (jars.none { it.startsWith("spring-boot-3.") } || jars.none { it.startsWith("jackson-databind-") }) return
+        if (jars.none { it.startsWith("spring-boot-2.") || it.startsWith("spring-boot-3.") } || jars.none { it.startsWith("jackson-databind-") }) return
         // 监听器和服务端必须来自同一构建；业务工程可能已经依赖了仅支持手动登记的旧版运行时。
         params.classPath.addFirst(runtimeJar.toString())
         params.vmParametersList.add("-Dauto.jettools.local.spring=true")

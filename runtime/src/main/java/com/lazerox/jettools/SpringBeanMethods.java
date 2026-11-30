@@ -2,58 +2,81 @@ package com.lazerox.jettools;
 
 import org.springframework.aop.framework.AopProxyUtils;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.core.annotation.AnnotatedElementUtils;
-import org.springframework.stereotype.Service;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.stream.Collectors;
 
-/** 只在已实例化的业务 Service 中按精确源码签名查找方法。 */
+/** 按源码声明和精确重载签名解析本地 Spring 调用。 */
 final class SpringBeanMethods {
     private final ConfigurableApplicationContext context;
 
-    /** 使用产生就绪事件的容器，确保取得本次应用运行中的业务实例。 */
+    /** 使用发布就绪事件的应用上下文，以便沿用应用的类加载器与 Bean 生命周期。 */
     SpringBeanMethods(ConfigurableApplicationContext context) {
         this.context = context;
     }
 
-    /** 从实际单例类型中解析签名，不根据请求中的类名加载类或创建对象。 */
+    /** 返回可调用的绑定。找不到声明或接收对象时返回空，让客户端继续尝试调试通道。 */
     LocalMethodServer.Binding resolve(String signature) throws ReflectiveOperationException {
         int separator = signature.indexOf('#');
         if (separator <= 0) throw new IllegalArgumentException("方法签名无效");
-        String owner = signature.substring(0, separator);
-        LocalMethodServer.Binding match = null;
-        for (String name : context.getBeanFactory().getSingletonNames()) {
-            Object bean = context.getBeanFactory().getSingleton(name);
-            if (bean == null) continue;
-            Class<?> type = AopProxyUtils.ultimateTargetClass(bean);
-            if (!owner.equals(type.getName()) || !AnnotatedElementUtils.hasAnnotation(type, Service.class)) continue;
-            for (Method method : type.getDeclaredMethods()) {
-                if (method.isSynthetic() || Modifier.isStatic(method.getModifiers())) continue;
-                String parameters = Arrays.stream(method.getParameterTypes()).map(Class::getTypeName)
-                        .collect(Collectors.joining(","));
-                if (!signature.equals(owner + "#" + method.getName() + "(" + parameters + ")")) continue;
-                if (match != null) throw new IllegalArgumentException("存在多个匹配的 Service 实例：" + owner);
-                Object receiver = bean;
-                Method callable = method;
-                if (Modifier.isPublic(method.getModifiers())) {
-                    // 公开方法沿用代理，以便应用事务等拦截器正常生效。
-                    callable = AopUtils.selectInvocableMethod(method, bean.getClass());
-                } else {
-                    // 私有方法应作用于已注入依赖的目标对象，不能在空的 CGLIB 代理壳上执行。
-                    while (AopUtils.isAopProxy(receiver)) {
-                        receiver = AopProxyUtils.getSingletonTarget(receiver);
-                        if (receiver == null) throw new IllegalArgumentException("此服务代理没有固定单例目标");
-                    }
-                }
-                if (!callable.trySetAccessible()) throw new IllegalAccessException("无法访问方法：" + signature);
-                match = new LocalMethodServer.Binding(method, callable, receiver);
+        Class<?> owner;
+        try {
+            // 查找声明时不初始化类，只有真正调用静态方法才触发 JVM 的初始化逻辑。
+            owner = Class.forName(signature.substring(0, separator), false, context.getClassLoader());
+        } catch (ClassNotFoundException missing) {
+            return null;
+        }
+        for (Method method : owner.getDeclaredMethods()) {
+            if (method.isSynthetic()) continue;
+            String parameters = Arrays.stream(method.getParameterTypes()).map(Class::getTypeName)
+                    .collect(Collectors.joining(","));
+            if (!signature.substring(separator + 1).equals(method.getName() + "(" + parameters + ")")) continue;
+            if (Modifier.isStatic(method.getModifiers())) return binding(method, method, null);
+            return resolveBean(owner, method);
+        }
+        return null;
+    }
+
+    /** 兼容接口、父类、工厂方法及代理类型，只在候选唯一时向容器取得业务实例。 */
+    private LocalMethodServer.Binding resolveBean(Class<?> owner, Method method) throws IllegalAccessException {
+        ConfigurableListableBeanFactory factory = context.getBeanFactory();
+        // 利用容器类型元数据发现延迟加载和原型 Bean，避免初始化无关的 FactoryBean。
+        LinkedHashSet<String> names = new LinkedHashSet<>(Arrays.asList(factory.getBeanNamesForType(owner, true, false)));
+        for (String name : factory.getSingletonNames()) {
+            Object bean = factory.getSingleton(name);
+            // JDK 代理仅实现接口，按实现类打开调用页时还需查看其固定目标类型。
+            if (bean != null && AopUtils.isAopProxy(bean) && owner.isAssignableFrom(AopProxyUtils.ultimateTargetClass(bean))) names.add(name);
+        }
+        if (names.isEmpty()) return null;
+        if (names.size() > 1) throw new IllegalArgumentException("多个 Bean 匹配 " + owner.getName() + "：" + names);
+        Object receiver = factory.getBean(names.iterator().next());
+        if (Modifier.isPublic(method.getModifiers())) {
+            // 代理公开的方法保留事务等拦截器。JDK 代理未暴露的实现类方法需要固定目标。
+            Method callable;
+            try {
+                callable = AopUtils.selectInvocableMethod(method, receiver.getClass());
+            } catch (IllegalStateException unexposed) {
+                callable = null;
+            }
+            if (callable != null && !(AopUtils.isCglibProxy(receiver) && Modifier.isFinal(method.getModifiers()))) {
+                return binding(method, callable, receiver);
             }
         }
-        if (match == null) throw new NoSuchMethodException("未找到已实例化的 @Service 方法：" + signature);
-        return match;
+        while (AopUtils.isAopProxy(receiver)) {
+            receiver = AopProxyUtils.getSingletonTarget(receiver);
+            if (receiver == null) throw new IllegalArgumentException("此方法需要固定的代理目标：" + method);
+        }
+        return binding(method, method, receiver);
+    }
+
+    /** 在执行前检查访问权限，保留源码声明供 Jackson 读取泛型参数。 */
+    private LocalMethodServer.Binding binding(Method source, Method callable, Object receiver) throws IllegalAccessException {
+        callable.setAccessible(true);
+        return new LocalMethodServer.Binding(source, callable, receiver);
     }
 }
