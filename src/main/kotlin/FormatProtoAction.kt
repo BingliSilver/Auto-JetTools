@@ -3,7 +3,6 @@ package com.LazeroX
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.components.service
-import com.intellij.openapi.wm.ToolWindowManager
 
 /**
  * 响应十六进制 Proto 数据格式化快捷键。
@@ -38,8 +37,6 @@ internal class FormatProtoAction : AnAction() {
         }
 
         // 即使没有有效选区也打开工具窗，行为与 Alt+K 一致，用户可以继续查看或编辑旧内容。
-        ToolWindowManager.getInstance(project)
-            .getToolWindow(JsonToolWindowService.TOOL_WINDOW_ID)
-            ?.show(null)
+        JetToolsWindow.show(project) { showFormatter() }
     }
 }

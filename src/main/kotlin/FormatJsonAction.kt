@@ -3,7 +3,6 @@ package com.LazeroX
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.components.service
-import com.intellij.openapi.wm.ToolWindowManager
 
 /**
  * 响应 JSON 格式化快捷键。
@@ -43,8 +42,6 @@ internal class FormatJsonAction : AnAction() {
         }
 
         // 无论是否存在有效选区都显示工具窗，方便用户继续在输入框内粘贴或编辑 JSON。
-        ToolWindowManager.getInstance(project)
-            .getToolWindow(JsonToolWindowService.TOOL_WINDOW_ID)
-            ?.show(null)
+        JetToolsWindow.show(project) { showFormatter() }
     }
 }

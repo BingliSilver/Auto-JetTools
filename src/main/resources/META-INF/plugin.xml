@@ -5,36 +5,46 @@
 
     <!-- Public plugin name should be written in Title Case.
      Guidelines: https://plugins.jetbrains.com/docs/marketplace/best-practices-for-listing.html#plugin-name -->
-    <name>Auto-Formatter</name>
+    <name>Auto-JetTools</name>
 
     <!-- A displayed Vendor name or Organization ID displayed on the Plugins Page. -->
     <vendor>LazeroX</vendor>
 
     <!-- Description of the plugin displayed on the Plugin Page and IDE Plugin Manager. -->
     <description><![CDATA[
-        Auto-Formatter is a JSON and Proto formatting assistant for IntelliJ IDEA.<br>
+        Auto-JetTools provides JSON and Proto formatting and Java method invocation for IntelliJ IDEA.<br>
         支持在 IDEA 右侧工具窗中输入并格式化 JSON 或十六进制 Proto 数据，也可以通过快捷键将代码、
         运行控制台或终端日志中的选中内容格式化后输出到工具窗，方便快速校验、阅读和复制。<br>
-        默认快捷键：JSON <code>Alt+K</code>，Proto <code>Alt+L</code>
+        默认快捷键：JSON <code>Alt+K</code>，Proto <code>Alt+L</code>。<br>
+        在 Java 方法上右键可打开调用页，分别填写参数，在已接入本地调用组件的 Java 或 Spring Boot 服务中执行。
         ]]></description>
 
     <!-- Product and plugin compatibility requirements.
          Read more: https://plugins.jetbrains.com/docs/intellij/plugin-compatibility.html -->
     <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.java</depends>
 
     <resource-bundle>messages.MyMessageBundle</resource-bundle>
 
     <!-- Extensions defined by the plugin.
          Read more: https://plugins.jetbrains.com/docs/intellij/plugin-extension-points.html -->
     <extensions defaultExtensionNs="com.intellij">
-        <!-- anchor="right" 保证 JSON 工具窗默认显示在 IDEA 右侧栏。 -->
+        <!-- 保留已有工具窗 ID，功能视图由工具窗内部的左侧导航切换。 -->
         <toolWindow id="AutoFormatter"
                     anchor="right"
                     factoryClass="com.LazeroX.JsonToolWindowFactory"
-                    icon="/icons/autoFormatter.svg"/>
+                    icon="/icons/autoJetTools.svg"/>
     </extensions>
 
     <actions>
+        <action id="com.LazeroX.OpenJavaMethodInvocation"
+                class="com.LazeroX.OpenJavaMethodAction"
+                text="在 Auto-JetTools 中调用 Java 方法"
+                description="打开所选 Java 方法的本地服务调用页"
+                icon="AllIcons.Debugger.EvaluateExpression">
+            <add-to-group group-id="EditorPopupMenu" anchor="first"/>
+        </action>
+
         <!-- JSON 工具窗顶部工具栏动作；只注册动作本身，不再加入编辑器右键菜单。 -->
         <action id="com.LazeroX.FormatCurrentJsonAction"
                 class="com.LazeroX.FormatCurrentJsonAction"

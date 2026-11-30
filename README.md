@@ -1,14 +1,15 @@
-# Auto-Formatter
+# Auto-JetTools
 
 <p align="center">
-  <img src="src/main/resources/META-INF/pluginIcon@2x.png" width="80" height="80" alt="Auto-Formatter Logo">
+  <img src="src/main/resources/META-INF/pluginIcon@2x.png" width="80" height="80" alt="Auto-JetTools Logo">
 </p>
 
-Auto-Formatter 是一个 IntelliJ IDEA JSON 与 Proto 格式化插件。它可以把代码编辑器、运行控制台或终端日志中选中的 JSON 或十六进制 Proto 数据快速格式化到右侧工具窗，也支持在工具窗中直接输入和编辑 JSON。
+Auto-JetTools 是一个 IntelliJ IDEA 工具插件，提供 JSON／Proto 格式化和本地 Java 方法调用。它可以把代码编辑器、运行控制台或终端日志中选中的 JSON 或十六进制 Proto 数据快速格式化到右侧工具窗，也支持在工具窗中直接输入和编辑 JSON。
 
 ## 功能
 
-- 在 IDEA 右侧提供“Formatter”工具窗。
+- IDEA 右侧的“Auto-JetTools”工具窗使用左侧图标切换格式化页和 Java 方法调用页。
+- 在项目源码中的 Java 方法上右键可打开调用标签，按参数名分别填写值，在已接入调用组件的本地 Java 或 Spring Boot 服务中执行。
 - 选中代码、运行日志或终端日志后，按 `Alt+K` 格式化到右侧工具窗。
 - 选中十六进制 Protobuf wire 数据后，按 `Alt+L` 输出无 schema 的字段结构。
 - 工具窗顶部提供“格式化 Proto”按钮，可直接格式化输入框中的完整十六进制内容。
@@ -27,11 +28,42 @@ Auto-Formatter 是一个 IntelliJ IDEA JSON 与 Proto 格式化插件。它可�
 
 ## 使用方式
 
+### 调用运行中的 Java 或 Spring Boot 服务
+
+1. 用 IDEA 的 **Application** 或 **Spring Boot** 配置直接启动已接入本地调用组件的服务，Run 和 Debug 均可。调用时让应用保持运行。
+2. 在项目源码的方法声明或方法体上右键，选择 **在 Auto-JetTools 中调用 Java 方法**，然后选择对应的服务和 PID。
+3. 点击参数名切换编辑器。`add(int left, int right)` 可以在 `left` 填 `7`，在 `right` 填 `5`。字符串直接填原文，数组填 JSON 数组。对象页直接粘贴对象本身，例如 `generalEvent` 页填 `{"eventType":"Login","data":{"accountType":"WeCom_HD"}}`。零参数方法可直接调用。
+4. 点击 **调用**。业务方法在服务进程中执行，结果区显示返回值或业务异常。网络等待上限为 30 秒，超时后业务方法可能继续执行。
+
+#### 接入目标应用
+
+`runtime` 是一个 Java 17+ 本地开发组件。运行 `gradlew :runtime:jar` 后可取得 `runtime/build/libs/auto-jettools-runtime-1.0.0.jar`。在本机 Maven 仓库安装它，或将该 JAR 加入目标应用的开发运行类路径。
+
+```powershell
+mvn install:install-file "-Dfile=runtime/build/libs/auto-jettools-runtime-1.0.0.jar" "-DgroupId=com.lazerox.jettools" "-DartifactId=auto-jettools-runtime" "-Dversion=1.0.0" "-Dpackaging=jar"
+```
+
+Maven 应用添加依赖 `com.lazerox.jettools:auto-jettools-runtime:1.0.0`，并提供 Jackson 2 的 `jackson-databind`。Spring Boot 项目可以在本地开发配置类中注入已有的 `ObjectMapper` 和业务 Bean。例如，`LoginService.handleEvent(GeneralEvent<LoginEvent> event)` 可以这样登记：
+
+```java
+/** 在 local 配置下开放登录事件示例，Spring 关闭时释放本地端口。 */
+@Bean(destroyMethod = "close")
+@Profile("local")
+public LocalMethodServer jetTools(ObjectMapper mapper, LoginService service) throws Exception {
+    // 注入容器返回的对象，事务等代理行为随业务 Bean 生效。
+    return new LocalMethodServer(mapper)
+            .register(LoginService.class, service, "handleEvent", GeneralEvent.class)
+            .start();
+}
+```
+
+以 `local` profile 启动上述服务。`LocalMethodServer` 位于 `com.lazerox.jettools` 包。静态方法的实例位置传 `null`。普通 Java 应用可在启动时使用相同的 `register(...).start()` 并在退出时调用 `close()`。每个 JVM 启动一个组件，登记需要测试的公开方法；重载按声明类、方法名和参数类型精确匹配。组件使用应用提供的 Jackson 配置和方法的泛型声明转换对象。IDE 与应用需要在同一用户下运行，插件通过 IDEA 启动的本地 Java 进程识别服务。
+
 ### 从代码或终端格式化
 
 1. 在代码编辑器、运行控制台或终端中选中 JSON 文本。
 2. 按下 `Alt+K`。
-3. 插件会自动打开右侧“Formatter”工具窗并显示格式化结果。
+3. 插件会自动打开右侧“Auto-JetTools”工具窗并显示格式化结果。
 
 如果快捷键与本地 Keymap 冲突，可以在 IDEA 的 `Settings | Keymap` 中搜索“格式化 JSON 到侧边栏”进行修改。
 
@@ -54,7 +86,7 @@ Auto-Formatter 是一个 IntelliJ IDEA JSON 与 Proto 格式化插件。它可�
 
 ### 在工具窗中格式化
 
-1. 打开右侧“Formatter”工具窗。
+1. 打开右侧“Auto-JetTools”工具窗。
 2. 在编辑区域粘贴或输入 JSON。
 3. 在输入框中点击右键，选择“格式化 JSON”。
 4. 需要复制完整结果时，在右键菜单中选择“一键复制”。
@@ -130,7 +162,7 @@ Auto-Formatter 是一个 IntelliJ IDEA JSON 与 Proto 格式化插件。它可�
 - Kotlin 2.3.20
 - IntelliJ Platform Gradle Plugin 2.18.1
 - 编译基准 IDE：IntelliJ IDEA 2025.3.5（Build `253.33514.17`）
-- 发布兼容范围：IntelliJ IDEA 2025.3.5 至 2026.2.x（包含 2026.2.1 Build `262.9437.185`）
+- 发布兼容范围：IntelliJ IDEA 2025.3.5 至 2026.3.x（包含 2026.3 Build `263.7307.200`）
 
 ## 本地运行
 
@@ -183,7 +215,7 @@ src/main/kotlin/
 src/main/resources/
 ├── META-INF/plugin.xml          插件、工具窗和快捷键注册
 ├── META-INF/pluginIcon*.png     插件 Logo
-├── icons/autoFormatter*.svg     工具窗 Logo
+├── icons/autoJetTools*.svg     工具窗 Logo
 └── messages/                    界面文本
 ```
 
@@ -191,6 +223,6 @@ src/main/resources/
 
 - Gradle Group：`com.LazeroX`
 - 插件 ID：`com.LazeroX.Auto-Formatter`
-- 插件名称：`Auto-Formatter`
+- 插件名称：`Auto-JetTools`
 - 工具窗 ID：`AutoFormatter`
 - 默认快捷键：JSON `Alt+K`，Proto `Alt+L`

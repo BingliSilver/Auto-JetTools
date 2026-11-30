@@ -18,8 +18,8 @@ dependencies {
         intellijIdea("2025.3.5")
         testFramework(TestFrameworkType.Platform)
 
-        // Add plugin dependencies for compilation here, for example:
-        // bundledPlugin("com.intellij.java")
+        // Java PSI 用于识别源码方法并生成包含重载参数类型的签名。
+        bundledPlugin("com.intellij.java")
     }
 }
 
@@ -28,8 +28,21 @@ intellijPlatform {
         ideaVersion {
             // 以实际编译使用的 2025.3.5 构建号作为最低版本，避免向更旧平台错误开放安装。
             sinceBuild = "253.33514.17"
-            // 262.* 覆盖 IDEA 2026.2.1（262.9437.185）以及同系列后续补丁版本。
-            untilBuild = "262.*"
+            // 263.* 覆盖 IDEA 2026.3（263.7307.200）以及同系列后续补丁版本。
+            untilBuild = "263.*"
         }
+    }
+}
+
+// 同一份运行时组件随插件打包，供本地开发服务登记方法。
+val localInvocationRuntime by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+dependencies { add(localInvocationRuntime.name, project(":runtime")) }
+tasks.processResources {
+    from(localInvocationRuntime) {
+        into("runtime")
+        rename { "auto-jettools-runtime.jar" }
     }
 }

@@ -1,6 +1,7 @@
 import org.jetbrains.intellij.platform.gradle.extensions.intellijPlatform
 
-rootProject.name = "Auto-Formatter"
+rootProject.name = "Auto-JetTools"
+include(":runtime")
 
 pluginManagement {
     plugins {
