@@ -16,7 +16,7 @@ import java.net.http.HttpResponse
 import java.time.Duration
 
 /** 非敏感配置由 IDEA 保管，密钥按服务地址独立存入 Password Safe。 */
-internal data class AiProfile(val base: String, val model: String, val effort: String) {
+internal data class AiProfile(val base: String, val model: String, val effort: String?, val supportedLevels: List<String>? = null) {
     companion object {
         private const val SETTING = "AutoJetTools.ai.profile"
         fun current(): AiProfile? = PropertiesComponent.getInstance().getValue(SETTING)?.let {
@@ -46,10 +46,25 @@ internal object AiParameters {
         return if (uri.path.endsWith("/v1")) uri.toString() else "$uri/v1"
     }
 
-    fun models(base: String, key: String): List<String> {
+    fun models(base: String, key: String): Map<String, List<String>> {
         val entries = request("$base/models", key).getAsJsonArray("data") ?: error("模型列表缺少 data。")
-        return entries.mapNotNull { it.asJsonObject.get("id")?.asString }.filter(String::isNotBlank).distinct().sorted()
-            .also { require(it.isNotEmpty()) { "服务没有返回可选模型。" } }
+        return entries.mapNotNull { entry ->
+            val model = entry.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val id = model.get("id")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+            if (id.isNullOrBlank()) return@mapNotNull null
+            val levels = model.get("supported_reasoning_levels")?.takeIf { it.isJsonArray }?.asJsonArray?.toList().orEmpty()
+                .mapNotNull { item ->
+                    val value = if (item.isJsonObject) item.asJsonObject.get("effort") else item
+                    value?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString?.takeIf(String::isNotBlank)
+                }.distinct()
+            val modalities = model.get("output_modalities") ?: model.get("output_modalitie")
+            val outputs = modalities?.takeIf { it.isJsonArray }?.asJsonArray?.toList().orEmpty().mapNotNull {
+                it.takeIf { item -> item.isJsonPrimitive && item.asJsonPrimitive.isString }?.asString?.trim()?.takeIf(String::isNotEmpty)
+            }.distinct()
+            if (outputs.none { it.equals("text", ignoreCase = true) }) return@mapNotNull null
+            id to levels
+        }.toMap().toSortedMap()
+            .also { require(it.isNotEmpty()) { "服务没有返回可用于生成文本参数的模型。" } }
     }
 
     /** 使用本次解析的源码指导生成，网络请求在 PSI 读操作结束后执行。 */
@@ -72,7 +87,10 @@ internal object AiParameters {
             """.trimIndent()),
             mapOf("role" to "user", "content" to description)
         )
-        val body = Gson().toJson(mapOf("model" to profile.model, "reasoning_effort" to profile.effort, "messages" to messages))
+        val payload = mutableMapOf<String, Any>("model" to profile.model, "messages" to messages)
+        // 旧配置没有服务声明的能力信息，重新获取并保存前使用服务端默认值。
+        profile.effort?.takeIf { it in profile.supportedLevels.orEmpty() }?.let { payload["reasoning_effort"] = it }
+        val body = Gson().toJson(payload)
         val reply = request("${profile.base}/chat/completions", key, body)
         val content = reply.getAsJsonArray("choices")?.firstOrNull()?.asJsonObject?.getAsJsonObject("message")?.get("content")
         require(content?.isJsonPrimitive == true && content.asJsonPrimitive.isString) { "模型未返回参数内容。" }

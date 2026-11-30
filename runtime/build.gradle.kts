@@ -12,5 +12,8 @@ tasks.compileJava {
     options.encoding = "UTF-8"
     options.release.set(17)
 }
-dependencies { compileOnly("com.fasterxml.jackson.core:jackson-databind:2.19.0") }
+dependencies {
+    compileOnly("com.fasterxml.jackson.core:jackson-databind:2.19.0")
+    compileOnly("org.springframework.boot:spring-boot:3.5.7")
+}
 tasks.jar { archiveBaseName.set("auto-jettools-runtime") }

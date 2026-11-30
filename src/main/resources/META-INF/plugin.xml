@@ -29,6 +29,7 @@
     <!-- Extensions defined by the plugin.
          Read more: https://plugins.jetbrains.com/docs/intellij/plugin-extension-points.html -->
     <extensions defaultExtensionNs="com.intellij">
+        <runConfigurationExtension implementation="com.LazeroX.SpringInvocationExtension"/>
         <!-- 保留已有工具窗 ID，功能视图由工具窗内部的左侧导航切换。 -->
         <toolWindow id="AutoFormatter"
                     anchor="right"

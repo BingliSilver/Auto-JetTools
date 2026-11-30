@@ -27,17 +27,19 @@ import javax.swing.event.DocumentEvent
 
 /** 配置编辑与网络请求分开，只有当前地址和密钥验证成功后才能保存模型。 */
 internal class AiSettingsPanel(private val project: Project) : JPanel(BorderLayout()) {
-    private val saved = AiProfile.current()
+    private var saved = AiProfile.current()
     private val base = JBTextField(saved?.base.orEmpty())
     private val key = JPasswordField()
     private val models = ComboBox<String>()
-    private val effort = ComboBox(arrayOf("low", "medium", "high", "xhigh"))
+    private val effort = ComboBox<String>()
+    private var catalog: Map<String, List<String>> = emptyMap()
     private val refresh = JButton("获取模型")
     private val save = JButton("保存设置")
     private val status = JBLabel()
 
     init {
-        effort.selectedItem = saved?.effort ?: "medium"
+        effort.isEnabled = false
+        models.addActionListener { updateCapabilities() }
         val modelRow = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
             add(models, BorderLayout.CENTER)
             add(refresh, BorderLayout.LINE_END)
@@ -96,13 +98,14 @@ internal class AiSettingsPanel(private val project: Project) : JPanel(BorderLayo
         key.document.addDocumentListener(invalidate)
         refresh.addActionListener { fetchModels() }
         save.addActionListener {
-            val profile = AiProfile(AiParameters.endpoint(base.text), models.selectedItem as String, effort.selectedItem as String)
+            val model = models.selectedItem as String
+            val profile = AiProfile(AiParameters.endpoint(base.text), model, effort.selectedItem as? String, catalog[model])
             val secret = String(key.password).trim()
-            background("正在保存…", { AiProfile.save(profile, secret) }) { status.text = "设置已保存。" }
+            background("正在保存…", { AiProfile.save(profile, secret) }) { saved = profile; status.text = "设置已保存。" }
         }
         save.isEnabled = false
-        if (saved != null) {
-            background("正在读取设置…", { AiProfile.password(saved.base) }) { secret ->
+        saved?.let { profile ->
+            background("正在读取设置…", { AiProfile.password(profile.base) }) { secret ->
                 key.text = secret.orEmpty()
                 if (!secret.isNullOrBlank()) fetchModels()
             }
@@ -124,14 +127,33 @@ internal class AiSettingsPanel(private val project: Project) : JPanel(BorderLayo
         }
         val secret = String(key.password).trim()
         if (secret.isEmpty()) { status.text = "请填写 API Key。"; return }
-        val previous = models.selectedItem ?: saved?.model
-        models.removeAllItems()
-        background("正在获取模型…", { AiParameters.models(endpoint, secret) }) { ids ->
-            models.model = DefaultComboBoxModel(ids.toTypedArray())
-            if (previous in ids) models.selectedItem = previous
+        val previous = models.selectedItem ?: saved?.takeIf { it.base == endpoint }?.model
+        val previousEffort = effort.selectedItem
+        background("正在获取模型…", { AiParameters.models(endpoint, secret) }) { fetched ->
+            val ids = fetched.keys.toList()
+            val selection = if (previous in fetched) previous else ids.first()
+            catalog = fetched
+            // 常规刷新通常返回相同列表，保留已显示的下拉框模型，避免先清空再触发空白重绘。
+            if (ids != (0 until models.itemCount).map(models::getItemAt)) {
+                models.model = DefaultComboBoxModel(ids.toTypedArray()).apply { selectedItem = selection }
+            } else if (models.selectedItem != selection) {
+                models.selectedItem = selection
+            }
+            updateCapabilities()
+            if (previous == models.selectedItem && previousEffort in catalog[previous].orEmpty()) effort.selectedItem = previousEffort
             save.isEnabled = true
-            status.text = "已获取 ${ids.size} 个模型。"
+            status.text = "已获取 ${catalog.size} 个模型。"
         }
+    }
+
+    /** 每次切换模型都重新绑定该模型声明的等级，保留仍有效的已保存选择。 */
+    private fun updateCapabilities() {
+        val levels = catalog[models.selectedItem].orEmpty()
+        effort.model = DefaultComboBoxModel(levels.toTypedArray())
+        val previous = saved?.takeIf { it.model == models.selectedItem && it.base == runCatching { AiParameters.endpoint(base.text) }.getOrNull() }?.effort
+        if (previous in levels) effort.selectedItem = previous
+        effort.isEnabled = levels.isNotEmpty()
+        effort.toolTipText = if (levels.isEmpty()) "使用服务默认推理程度" else null
     }
 
     private fun <T> background(message: String, task: () -> T, done: (T) -> Unit) {
@@ -144,6 +166,7 @@ internal class AiSettingsPanel(private val project: Project) : JPanel(BorderLayo
             app.invokeLater {
                 if (project.isDisposed) return@invokeLater
                 controls.forEach { it.isEnabled = true }
+                effort.isEnabled = effort.itemCount > 0
                 save.isEnabled = models.itemCount > 0
                 result.fold(done) { status.text = it.message ?: "AI 配置操作失败。" }
             }

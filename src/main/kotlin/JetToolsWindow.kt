@@ -12,6 +12,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.components.JBPanel
+import com.intellij.util.IconUtil
 import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
 import java.awt.CardLayout
@@ -39,6 +40,7 @@ internal class JetToolsWindow(private val project: Project) : Disposable {
         false
     ).apply {
         targetComponent = pages
+        minimumButtonSize = JBUI.size(32, 32)
         component.border = JBUI.Borders.empty(4, 2)
     }
 
@@ -72,7 +74,7 @@ internal class JetToolsWindow(private val project: Project) : Disposable {
 
     /** 使用 IDEA 的纵向切换按钮，让图标选中样式跟随当前主题。 */
     private fun navigationAction(page: Page, title: String, icon: Icon) =
-        object : ToggleAction(title, title, icon) {
+        object : ToggleAction(title, title, IconUtil.scale(icon, pages, 1.25f)) {
             /** 活动功能页保存在 Swing 界面线程。 */
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
 

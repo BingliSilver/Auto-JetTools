@@ -30,7 +30,7 @@ Auto-JetTools 是一个 IntelliJ IDEA 工具插件，提供 JSON／Proto 格式�
 
 ### 调用运行中的 Java 或 Spring Boot 服务
 
-1. 用 IDEA 的 **Application** 或 **Spring Boot** 配置启动本地服务。已登记的公开方法支持 Run 和 Debug，其他方法可通过暂停的 Java 调试会话执行。
+1. 安装插件后，用 IDEA 的 **Application** 或 **Spring Boot** 配置重新 Run 或 Debug 本地 Spring Boot 3（Jackson 2）服务一次。应用就绪后，`@Service` 类已实例化的单例可直接调用实例方法，包括 `private` 方法，无需断点或手动登记。普通 Java 应用也可使用下面的手动登记或 Debug 调用方式。
 2. 在项目源码的方法声明或方法体上右键，选择 **在 Auto-JetTools 中调用 Java 方法**，然后选择对应的服务和 PID。
 3. 点击参数名切换编辑器。`add(int left, int right)` 可以在 `left` 填 `7`，在 `right` 填 `5`。字符串直接填原文，数组填 JSON 数组。对象页直接粘贴对象本身，例如 `generalEvent` 页填 `{"eventType":"Login","data":{"accountType":"WeCom_HD"}}`。零参数方法可直接调用。
 4. 点击 **调用**。业务方法在服务进程中执行，结果区显示返回值或业务异常。网络等待上限为 30 秒，超时后业务方法可能继续执行。

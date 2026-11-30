@@ -32,6 +32,7 @@ public final class LocalMethodServer implements AutoCloseable {
     private final String token;
     private HttpServer server;
     private Path descriptor;
+    private SpringBeanMethods springMethods;
 
     /** 使用应用的 Jackson 配置，使时间、泛型 DTO 和自定义字段转换与业务保持一致。 */
     public LocalMethodServer(ObjectMapper mapper) {
@@ -82,10 +83,10 @@ public final class LocalMethodServer implements AutoCloseable {
 
     /** 启动回环监听，并在用户目录原子发布本进程的连接信息。 */
     public synchronized LocalMethodServer start() throws IOException {
-        if (server != null || methods.isEmpty()) throw new IllegalStateException("请先登记方法，每个组件只启动一次");
+        if (server != null || (methods.isEmpty() && springMethods == null)) throw new IllegalStateException("请先登记方法，每个组件只启动一次");
         Path dir = Files.createDirectories(Path.of(System.getProperty("user.home"), ".auto-jettools", "sessions"));
         long pid = ProcessHandle.current().pid();
-        Path destination = dir.resolve(pid + ".json");
+        Path destination = dir.resolve(pid + (springMethods == null ? ".json" : ".spring.json"));
         Path temp = Files.createTempFile(dir, "session-", ".tmp");
         try {
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -106,7 +107,7 @@ public final class LocalMethodServer implements AutoCloseable {
         }
     }
 
-    /** 仅处理携带本进程凭据的 POST，请求数据只能选中已登记的方法。 */
+    /** 校验本进程的调用凭据，再按会话类型解析手动登记的方法或 Spring Service 方法。 */
     private void handle(HttpExchange exchange) throws IOException {
         try (exchange) {
             String auth = exchange.getRequestHeaders().getFirst("Authorization");
@@ -121,7 +122,8 @@ public final class LocalMethodServer implements AutoCloseable {
             try {
                 if (body.length > MAX_BYTES) throw new IllegalArgumentException("参数超过 1 MiB");
                 JsonNode request = mapper.readTree(body);
-                Binding binding = methods.get(request.path("method").asText());
+                String signature = request.path("method").asText();
+                Binding binding = springMethods == null ? methods.get(signature) : springMethods.resolve(signature);
                 if (binding == null) throw new IllegalArgumentException("服务没有登记此方法签名");
                 JsonNode values = request.path("arguments");
                 Method source = binding.source();
@@ -162,5 +164,11 @@ public final class LocalMethodServer implements AutoCloseable {
     }
 
     /** 分别保存泛型参数所在的源码方法与代理上实际可执行的方法。 */
-    private record Binding(Method source, Method callable, Object receiver) {}
+    record Binding(Method source, Method callable, Object receiver) {}
+
+    /** 由本地启动扩展创建独立会话，避免覆盖应用主动登记的调用入口。 */
+    LocalMethodServer startSpring(SpringBeanMethods resolver) throws IOException {
+        springMethods = resolver;
+        return start();
+    }
 }

@@ -12,6 +12,15 @@ import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.colors.EditorColorsManager
+import com.intellij.openapi.editor.colors.EditorColorsListener
+import com.intellij.openapi.editor.colors.EditorColorsScheme
+import com.intellij.openapi.editor.ex.EditorEventMulticasterEx
+import com.intellij.openapi.editor.ex.EditorEx
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerEvent
+import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
@@ -36,6 +45,7 @@ import javax.swing.BoxLayout
 import javax.swing.DefaultComboBoxModel
 import javax.swing.JButton
 import javax.swing.JComponent
+import javax.swing.JScrollPane
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
 import javax.swing.event.PopupMenuEvent
@@ -110,12 +120,24 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         // 参数区沿用上方签名栏的左右边界，只保留主题给页签内容设置的上下间距。
         tabComponentInsets = tabComponentInsets?.let { Insets(it.top, 0, it.bottom, 0) }
     }
+    private val jsonFields = mutableListOf<EditorTextField>()
     private val argumentValues = method.parameters.map(::addParameterTab)
     private val result = textEditor("", true)
     private var invoking = false
     private var disposed = false
 
     init {
+        val fontEvents = project.messageBus.connect(this)
+        fontEvents.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+            override fun selectionChanged(event: FileEditorManagerEvent) = refreshEditorFonts()
+        })
+        ApplicationManager.getApplication().messageBus.connect(this).subscribe(EditorColorsManager.TOPIC, object : EditorColorsListener {
+            override fun globalSchemeChange(scheme: EditorColorsScheme?) = refreshEditorFonts()
+        })
+        (EditorFactory.getInstance().eventMulticaster as? EditorEventMulticasterEx)?.addPropertyChangeListener({ event ->
+            if ((event.propertyName == EditorEx.PROP_FONT_SIZE_2D || event.propertyName == EditorEx.PROP_FONT_SIZE) &&
+                event.source === FileEditorManager.getInstance(project).selectedTextEditor) refreshEditorFonts()
+        }, this)
         sessions.addActionListener { updateControls() }
         // 首次启动的运行描述符可能晚于 processStarted 注册，展开列表时再对齐一次。
         sessions.addPopupMenuListener(object : PopupMenuListener {
@@ -230,8 +252,30 @@ private class JavaInvocationPanel(private val project: Project, private val meth
     ).apply {
         setOneLineMode(false)
         isViewer = viewer
-        addSettingsProvider { editor -> editor.settings.isLineNumbersShown = true }
+        // 使用代码编辑器的字体族、连字和回退字体，避免继承 Swing 表单字体。
+        setFontInheritedFromLAF(false)
+        addSettingsProvider { editor ->
+            editor.settings.isLineNumbersShown = true
+            // 保留 JSON 的原始行，长行和多行分别由编辑器自身的横向、纵向滚动条承载。
+            editor.settings.isUseSoftWraps = false
+            editor.scrollPane.horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            editor.scrollPane.verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            syncEditorSize(editor)
+        }
         setDisposedWith(this@JavaInvocationPanel)
+        jsonFields.add(this)
+    }
+
+    /** 项目内选中的源码编辑器可能有独立缩放，保留小数字号以匹配高 DPI 显示。 */
+    private fun syncEditorSize(editor: EditorEx) {
+        val source = FileEditorManager.getInstance(project).selectedTextEditor ?: return
+        val size = source.colorsScheme.editorFontSize2D
+        if (editor.colorsScheme.editorFontSize2D != size) editor.setFontSize(size)
+    }
+
+    /** 等 IDEA 应用新的字体配置后刷新已创建的输入区和返回区；其余页签在创建时同步。 */
+    private fun refreshEditorFonts() = onUi {
+        jsonFields.forEach { field -> field.getEditor(false)?.let(::syncEditorSize) }
     }
 
     /** 刷新当前项目的服务列表，进程仍然存活时保留用户原先选中的服务。 */
@@ -255,7 +299,6 @@ private class JavaInvocationPanel(private val project: Project, private val meth
             invoking -> "正在调用…"
             sessions.itemCount == 0 -> "请用 IDEA 的 Application 或 Spring Boot 配置启动本地服务。"
             sessions.selectedItem == null -> "请选择目标服务。"
-            !method.isPublic -> "此方法需要在 Debug 断点处暂停后调用。"
             else -> ""
         }
     }
@@ -277,8 +320,10 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         invoking = true
         updateControls()
         result.text = ""
-        // 公开方法优先沿用显式登记的组件。非公开方法和未接入组件的服务使用 IDEA 调试会话。
-        if (!method.isPublic || !session.hasRuntimeSession()) {
+        // 已登记的公开方法优先走原通道；Service 实例方法走 Spring 通道，其他场景使用调试器。
+        val registered = method.isPublic && session.hasRuntimeSession()
+        val spring = !registered && method.springService && !method.isStatic && session.hasSpringSession()
+        if (!registered && !spring) {
             try {
                 DebugInvocationClient.invoke(project, session, method, arguments)
                     .orTimeout(30, TimeUnit.SECONDS)
@@ -297,7 +342,7 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         }
         ApplicationManager.getApplication().executeOnPooledThread {
             val message = try {
-                formatResult(session.invoke(method.key, arguments))
+                formatResult(session.invoke(method.key, arguments, spring))
             } catch (timeout: SocketTimeoutException) {
                 "等待结果超时，服务可能仍在执行。"
             } catch (error: Exception) {

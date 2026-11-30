@@ -18,15 +18,19 @@ internal data class LocalInvocationClient(val name: String, val process: Process
     private val descriptor: Path
         get() = Path.of(System.getProperty("user.home"), ".auto-jettools", "sessions", "${process.pid()}.json")
 
+    private val springDescriptor: Path get() = descriptor.resolveSibling("${process.pid()}.spring.json")
+    fun hasSpringSession(): Boolean = process.isAlive && Files.isRegularFile(springDescriptor)
+
     override fun toString() = "$name (${process.pid()})"
 
     /** 会话文件由目标 JVM 发布，进程出现在 IDEA 列表中时可能尚未启动本地调用组件。 */
     fun hasRuntimeSession(): Boolean = process.isAlive && Files.isRegularFile(descriptor)
 
     /** 在后台连接服务登记的回环端口；每次点击只发送一次业务请求。 */
-    fun invoke(key: String, arguments: JsonArray): JsonElement {
-        require(hasRuntimeSession()) { "本地调用组件会话已失效，请确认应用仍在运行并重新选择服务。" }
-        val info = Files.newBufferedReader(descriptor).use { JsonParser.parseReader(it).asJsonObject }
+    fun invoke(key: String, arguments: JsonArray, spring: Boolean): JsonElement {
+        val file = if (spring) springDescriptor else descriptor
+        require(process.isAlive && Files.isRegularFile(file)) { "本地调用组件会话已失效，请确认应用仍在运行并重新选择服务。" }
+        val info = Files.newBufferedReader(file).use { JsonParser.parseReader(it).asJsonObject }
         require(process.info().startInstant().orElseThrow().toEpochMilli() == info.get("started").asLong) { "服务已重启，请重新选择。" }
         val port = info.get("port").asInt
         require(port in 1..65535) { "无效的本地服务端口" }
