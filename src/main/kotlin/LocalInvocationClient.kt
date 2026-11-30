@@ -15,12 +15,17 @@ import java.nio.file.Path
 
 /** 会话由当前项目的运行进程和启动时间共同标识，避免 PID 重用时选中旧服务。 */
 internal data class LocalInvocationClient(val name: String, val process: ProcessHandle) {
+    private val descriptor: Path
+        get() = Path.of(System.getProperty("user.home"), ".auto-jettools", "sessions", "${process.pid()}.json")
+
     override fun toString() = "$name (${process.pid()})"
+
+    /** 会话文件由目标 JVM 发布，进程出现在 IDEA 列表中时可能尚未启动本地调用组件。 */
+    fun hasRuntimeSession(): Boolean = process.isAlive && Files.isRegularFile(descriptor)
 
     /** 在后台连接服务登记的回环端口；每次点击只发送一次业务请求。 */
     fun invoke(key: String, arguments: JsonArray): JsonElement {
-        val descriptor = Path.of(System.getProperty("user.home"), ".auto-jettools", "sessions", "${process.pid()}.json")
-        require(process.isAlive && Files.isRegularFile(descriptor)) { "服务尚未就绪，请确认已启动本地调用组件并登记该方法。" }
+        require(hasRuntimeSession()) { "本地调用组件会话已失效，请确认应用仍在运行并重新选择服务。" }
         val info = Files.newBufferedReader(descriptor).use { JsonParser.parseReader(it).asJsonObject }
         require(process.info().startInstant().orElseThrow().toEpochMilli() == info.get("started").asLong) { "服务已重启，请重新选择。" }
         val port = info.get("port").asInt

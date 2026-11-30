@@ -24,6 +24,7 @@ internal class JetToolsWindow(private val project: Project) : Disposable {
     private val cards = CardLayout()
     private val pages = JBPanel<JBPanel<*>>(cards)
     private var activePage = Page.FORMATTER
+    private val settings by lazy { AiSettingsPanel(project).also { pages.add(it, Page.SETTINGS.name) } }
     private val invocationTabs by lazy {
         JavaInvocationTabs(project, this).also { pages.add(it.component, Page.INVOCATION.name) }
     }
@@ -32,7 +33,8 @@ internal class JetToolsWindow(private val project: Project) : Disposable {
         "AutoJetTools.Navigation",
         DefaultActionGroup(
             navigationAction(Page.FORMATTER, "格式化 JSON / Proto", AllIcons.Actions.ReformatCode),
-            navigationAction(Page.INVOCATION, "调用 Java 方法", AllIcons.Debugger.EvaluateExpression)
+            navigationAction(Page.INVOCATION, "调用 Java 方法", AllIcons.Debugger.EvaluateExpression),
+            navigationAction(Page.SETTINGS, "设置", AllIcons.General.Settings)
         ),
         false
     ).apply {
@@ -63,6 +65,7 @@ internal class JetToolsWindow(private val project: Project) : Disposable {
             invocationTabs.component
         }
         activePage = page
+        if (page == Page.SETTINGS) settings
         cards.show(pages, page.name)
         navigation.updateActionsAsync()
     }
@@ -85,7 +88,7 @@ internal class JetToolsWindow(private val project: Project) : Disposable {
     /** IDE 关闭项目时会自动释放注册到本服务下的页签与编辑组件。 */
     override fun dispose() = Unit
 
-    private enum class Page { FORMATTER, INVOCATION }
+    private enum class Page { FORMATTER, INVOCATION, SETTINGS }
 
     companion object {
         /** 先让 IDEA 创建工具窗内容，再切换子页，避免首次打开时遗漏导航选择。 */

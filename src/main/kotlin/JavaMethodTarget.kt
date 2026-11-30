@@ -8,16 +8,27 @@ import com.intellij.psi.PsiArrayType
 import com.intellij.psi.PsiClassType
 import com.intellij.psi.PsiEnumConstant
 import com.intellij.psi.PsiMethod
+import com.intellij.psi.PsiModifier
 import com.intellij.psi.PsiType
+import com.intellij.psi.SmartPointerManager
+import com.intellij.psi.SmartPsiElementPointer
 import com.intellij.psi.util.ClassUtil
 import com.intellij.psi.util.TypeConversionUtil
 
 /** 源码签名用于显示，二进制类名及擦除后的参数类型用于匹配服务登记的重载。 */
-internal data class JavaMethodTarget(val owner: String, val name: String, val parameters: List<Parameter>) {
+internal data class JavaMethodTarget(
+    val owner: String,
+    val name: String,
+    val parameters: List<Parameter>,
+    val isPublic: Boolean,
+    val isStatic: Boolean,
+    val returnsVoid: Boolean,
+    val sourceMethod: SmartPsiElementPointer<PsiMethod>
+) {
     val key = "$owner#$name(${parameters.joinToString(",") { it.raw }})"
     val signature = "${owner.replace('$', '.')}.$name(${parameters.joinToString { "${it.displayType} ${it.name}" }})"
 
-    data class Parameter(val name: String, val displayType: String, val raw: String, val enumConstants: List<String>?) {
+    data class Parameter(val name: String, val displayType: String, val raw: String, val enumConstants: List<String>?, val fields: List<String>) {
         val initialText: String get() = when (raw) {
             "boolean", "java.lang.Boolean" -> "false"
             "int", "short", "long", "double", "byte", "float", "java.lang.Integer", "java.lang.Long",
@@ -70,13 +81,23 @@ internal data class JavaMethodTarget(val owner: String, val name: String, val pa
         /** 在 IDEA 读操作中复制方法签名，避免后台请求长期持有 PSI。 */
         fun from(method: PsiMethod): JavaMethodTarget? {
             val owner = method.containingClass?.let(ClassUtil::getJVMClassName) ?: return null
-            return JavaMethodTarget(owner, method.name, method.parameterList.parameters.map { parameter ->
+            val parameters = method.parameterList.parameters.map { parameter ->
                 val type = parameter.type
                 // 按当前项目的引用解析枚举，过滤掉枚举内的普通字段，保留常量的声明顺序。
-                val enumConstants = (type as? PsiClassType)?.resolve()?.takeIf { it.isEnum }
+                val declaration = (type as? PsiClassType)?.resolve()
+                val enumConstants = declaration?.takeIf { it.isEnum }
                     ?.fields?.filterIsInstance<PsiEnumConstant>()?.map { it.name }
-                Parameter(parameter.name, type.presentableText, binaryType(TypeConversionUtil.erasure(type)), enumConstants)
-            })
+                // 保留字段摘要，与点击生成时读取的实体源码一起提供给模型。
+                val fields = declaration?.takeIf { !it.isEnum && it.qualifiedName?.startsWith("java.") == false }
+                    ?.allFields?.filterNot { it.hasModifierProperty(PsiModifier.STATIC) || it.hasModifierProperty(PsiModifier.TRANSIENT) }
+                    ?.map { "${it.name}: ${it.type.presentableText}" }.orEmpty()
+                Parameter(parameter.name, type.presentableText, binaryType(TypeConversionUtil.erasure(type)), enumConstants, fields)
+            }
+            return JavaMethodTarget(
+                owner, method.name, parameters, method.hasModifierProperty(PsiModifier.PUBLIC),
+                method.hasModifierProperty(PsiModifier.STATIC), method.returnType == PsiType.VOID,
+                SmartPointerManager.createPointer(method)
+            )
         }
 
         /** 生成与 Class.getTypeName 一致的内部类和数组名，包括可变参数。 */

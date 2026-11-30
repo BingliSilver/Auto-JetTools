@@ -9,7 +9,7 @@ Auto-JetTools 是一个 IntelliJ IDEA 工具插件，提供 JSON／Proto 格式�
 ## 功能
 
 - IDEA 右侧的“Auto-JetTools”工具窗使用左侧图标切换格式化页和 Java 方法调用页。
-- 在项目源码中的 Java 方法上右键可打开调用标签，按参数名分别填写值，在已接入调用组件的本地 Java 或 Spring Boot 服务中执行。
+- 在项目源码中的 Java 方法上右键可打开调用标签，按参数名分别填写值，使用本地 Java 调试会话或应用内登记的调用组件执行。
 - 选中代码、运行日志或终端日志后，按 `Alt+K` 格式化到右侧工具窗。
 - 选中十六进制 Protobuf wire 数据后，按 `Alt+L` 输出无 schema 的字段结构。
 - 工具窗顶部提供“格式化 Proto”按钮，可直接格式化输入框中的完整十六进制内容。
@@ -30,10 +30,14 @@ Auto-JetTools 是一个 IntelliJ IDEA 工具插件，提供 JSON／Proto 格式�
 
 ### 调用运行中的 Java 或 Spring Boot 服务
 
-1. 用 IDEA 的 **Application** 或 **Spring Boot** 配置直接启动已接入本地调用组件的服务，Run 和 Debug 均可。调用时让应用保持运行。
+1. 用 IDEA 的 **Application** 或 **Spring Boot** 配置启动本地服务。已登记的公开方法支持 Run 和 Debug，其他方法可通过暂停的 Java 调试会话执行。
 2. 在项目源码的方法声明或方法体上右键，选择 **在 Auto-JetTools 中调用 Java 方法**，然后选择对应的服务和 PID。
 3. 点击参数名切换编辑器。`add(int left, int right)` 可以在 `left` 填 `7`，在 `right` 填 `5`。字符串直接填原文，数组填 JSON 数组。对象页直接粘贴对象本身，例如 `generalEvent` 页填 `{"eventType":"Login","data":{"accountType":"WeCom_HD"}}`。零参数方法可直接调用。
 4. 点击 **调用**。业务方法在服务进程中执行，结果区显示返回值或业务异常。网络等待上限为 30 秒，超时后业务方法可能继续执行。
+
+#### 通过 IDEA Debug 调用
+
+用 **Debug** 启动带 Jackson 2 `jackson-databind` 的本地 Java 应用。实例方法需要在声明类的实例方法里命中断点，并在 Debug 窗口选中该栈帧，插件会用该帧的 `this` 作为接收对象。静态方法可在能访问声明类的 Java 栈帧中执行。暂停后即可在 Auto-JetTools 调用页点击 **调用**，包括 `private` 方法。参数和返回值在目标 JVM 中由 Jackson 转换。
 
 #### 接入目标应用
 

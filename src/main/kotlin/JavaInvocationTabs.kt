@@ -30,6 +30,8 @@ import java.awt.Insets
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import javax.swing.BoxLayout
 import javax.swing.DefaultComboBoxModel
 import javax.swing.JButton
@@ -96,11 +98,13 @@ internal class JavaInvocationTabs(private val project: Project, private val pare
         }
 }
 
-/** 通过应用本地入口执行方法，参数编辑器与运行会话生命周期相互独立。 */
+/** 通过本地组件或 IDEA 调试会话执行方法，参数编辑器与运行会话生命周期相互独立。 */
 private class JavaInvocationPanel(private val project: Project, private val method: JavaMethodTarget) :
     JBPanel<JavaInvocationPanel>(BorderLayout()), Disposable {
     private val sessions = ComboBox<LocalInvocationClient>()
     private val runButton = JButton("调用", AllIcons.Actions.Execute)
+    private val generateButton = JButton("AI 生成参数")
+    private var generating = false
     private val status = JBLabel()
     private val parameterTabs = JBTabbedPane().apply {
         // 参数区沿用上方签名栏的左右边界，只保留主题给页签内容设置的上下间距。
@@ -120,10 +124,15 @@ private class JavaInvocationPanel(private val project: Project, private val meth
             override fun popupMenuCanceled(event: PopupMenuEvent) = Unit
         })
         runButton.addActionListener { invoke() }
+        generateButton.addActionListener { generateArguments() }
         val controls = JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(8), 0)).apply {
             add(JBLabel("本地服务").apply { labelFor = sessions }, BorderLayout.WEST)
             add(sessions, BorderLayout.CENTER)
-            add(runButton, BorderLayout.EAST)
+            // 两个按钮与服务下拉框共享行高，避免默认 FlowLayout 的上下留白撑高下拉框。
+            add(JBPanel<JBPanel<*>>(BorderLayout(JBUI.scale(8), 0)).apply {
+                if (method.parameters.isNotEmpty()) add(generateButton, BorderLayout.WEST)
+                add(runButton, BorderLayout.CENTER)
+            }, BorderLayout.EAST)
         }
         val signature = JBTextField(method.signature, 12).apply {
             isEditable = false
@@ -152,7 +161,9 @@ private class JavaInvocationPanel(private val project: Project, private val meth
     }
 
     /** 每页保留独立输入控件，调用时读取当前选项或文本。 */
-    private fun addParameterTab(parameter: JavaMethodTarget.Parameter): () -> JsonElement {
+    private data class Input(val text: () -> String, val write: (String) -> Unit, val read: () -> JsonElement)
+
+    private fun addParameterTab(parameter: JavaMethodTarget.Parameter): Input {
         val title = "${parameter.displayType} ${parameter.name}"
         val constants = parameter.enumConstants
         if (constants != null) {
@@ -163,14 +174,54 @@ private class JavaInvocationPanel(private val project: Project, private val meth
             }
             val page = JBPanel<JBPanel<*>>(BorderLayout()).apply { add(choices, BorderLayout.NORTH) }
             parameterTabs.addTab(parameter.name, null, page, title)
-            return {
+            return Input({ choices.selectedItem as String }, { choices.selectedItem = it }) {
                 val choice = choices.selectedItem as String
                 if (choice == "null") JsonNull.INSTANCE else JsonPrimitive(choice)
             }
         }
         val field = textEditor(parameter.initialText)
         parameterTabs.addTab(parameter.name, null, field, title)
-        return { parameter.value(field.text) }
+        return Input({ field.text }, { field.text = it }) { parameter.value(field.text) }
+    }
+
+    /** 所有生成值先通过本地校验，再一次性填入。等待期间的手动编辑优先保留。 */
+    private fun generateArguments() {
+        val profile = AiProfile.current() ?: run { status.text = "请先在左侧设置中获取模型并保存。"; return }
+        val original = argumentValues.map { it.text() }
+        generating = true
+        updateControls()
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val generated = runCatching {
+                val key = AiProfile.password(profile.base) ?: error("请在设置中填写 API Key 并保存。")
+                val values = AiParameters.generate(profile, method, key)
+                method.parameters.map { parameter ->
+                    val value = values.get(parameter.name)
+                    val text = when {
+                        parameter.enumConstants != null -> {
+                            require(value.isJsonNull || (value.isJsonPrimitive && value.asJsonPrimitive.isString && value.asString in parameter.enumConstants)) { "${parameter.name} 需要有效枚举值。" }
+                            if (value.isJsonNull) "null" else value.asString
+                        }
+                        parameter.raw in setOf("java.lang.String", "java.lang.Character", "char") -> {
+                            require(value.isJsonPrimitive && value.asJsonPrimitive.isString) { "${parameter.name} 需要字符串。" }
+                            value.asString
+                        }
+                        else -> formatResult(value)
+                    }
+                    if (parameter.enumConstants == null) parameter.value(text)
+                    text
+                }
+            }
+            onUi {
+                generating = false
+                updateControls()
+                generated.fold({ texts ->
+                    if (argumentValues.map { it.text() } == original) {
+                        texts.forEachIndexed { index, text -> argumentValues[index].write(text) }
+                        status.text = "参数已生成，可编辑后调用。"
+                    } else status.text = "参数已被编辑，已保留当前输入。"
+                }) { status.text = it.message ?: "生成参数失败。" }
+            }
+        }
     }
 
     /** 每个参数保留独立文档，切换页签时保留尚未提交的输入。 */
@@ -183,6 +234,7 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         setDisposedWith(this@JavaInvocationPanel)
     }
 
+    /** 刷新当前项目的服务列表，进程仍然存活时保留用户原先选中的服务。 */
     private fun refreshSessions() {
         val previous = sessions.selectedItem as? LocalInvocationClient
         val available = LocalInvocationClient.sessions(project)
@@ -193,13 +245,17 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         updateControls()
     }
 
+    /** 根据调用状态更新控件，提前告知非公开方法所需的调试上下文。 */
     private fun updateControls() {
-        runButton.isEnabled = !invoking && sessions.selectedItem != null
+        generateButton.isEnabled = !invoking && !generating
+        runButton.isEnabled = !invoking && !generating && sessions.selectedItem != null
         sessions.isEnabled = !invoking
         status.text = when {
+            generating -> "AI 正在生成参数…"
             invoking -> "正在调用…"
             sessions.itemCount == 0 -> "请用 IDEA 的 Application 或 Spring Boot 配置启动本地服务。"
             sessions.selectedItem == null -> "请选择目标服务。"
+            !method.isPublic -> "此方法需要在 Debug 断点处暂停后调用。"
             else -> ""
         }
     }
@@ -211,7 +267,7 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         val arguments = JsonArray()
         method.parameters.forEachIndexed { index, parameter ->
             try {
-                arguments.add(argumentValues[index]())
+                arguments.add(argumentValues[index].read())
             } catch (error: RuntimeException) {
                 parameterTabs.selectedIndex = index
                 result.text = "参数 ${parameter.name}（${parameter.displayType}）：${error.message}"
@@ -221,21 +277,45 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         invoking = true
         updateControls()
         result.text = ""
+        // 公开方法优先沿用显式登记的组件。非公开方法和未接入组件的服务使用 IDEA 调试会话。
+        if (!method.isPublic || !session.hasRuntimeSession()) {
+            try {
+                DebugInvocationClient.invoke(project, session, method, arguments)
+                    .orTimeout(30, TimeUnit.SECONDS)
+                    .whenComplete { value, error ->
+                        val message = when (error) {
+                            null -> formatResult(value)
+                            is TimeoutException -> "等待调试器返回结果超时，方法可能仍在执行。"
+                            else -> error.message ?: error.javaClass.simpleName
+                        }
+                        finishInvocation(message)
+                    }
+            } catch (error: Exception) {
+                finishInvocation(error.message ?: error.javaClass.simpleName)
+            }
+            return
+        }
         ApplicationManager.getApplication().executeOnPooledThread {
             val message = try {
-                val value = session.invoke(method.key, arguments)
-                GsonBuilder().serializeNulls().setPrettyPrinting().disableHtmlEscaping().create().toJson(value)
+                formatResult(session.invoke(method.key, arguments))
             } catch (timeout: SocketTimeoutException) {
                 "等待结果超时，服务可能仍在执行。"
             } catch (error: Exception) {
                 error.message ?: error.javaClass.simpleName
             }
-            onUi {
-                invoking = false
-                result.text = message
-                refreshSessions()
-            }
+            finishInvocation(message)
         }
+    }
+
+    /** 两条调用路径共用返回值的 JSON 格式。 */
+    private fun formatResult(value: JsonElement): String =
+        GsonBuilder().serializeNulls().setPrettyPrinting().disableHtmlEscaping().create().toJson(value)
+
+    /** 在界面线程上恢复控件，避免调试器或 HTTP 工作线程直接改动编辑器。 */
+    private fun finishInvocation(message: String) = onUi {
+        invoking = false
+        result.text = message
+        refreshSessions()
     }
 
     /** 忽略关闭页签后到达的服务通知或调用结果。 */

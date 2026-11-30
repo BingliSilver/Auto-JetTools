@@ -4,7 +4,6 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
-import com.intellij.openapi.wm.ex.ToolWindowEx
 import com.intellij.ui.content.ContentFactory
 
 /**
@@ -31,8 +30,7 @@ internal class JsonToolWindowFactory : ToolWindowFactory {
             null,
             false
         )
+        // 三个功能页共用 IDEA 的原生标题栏，由右上角的减号统一隐藏工具窗。
         toolWindow.contentManager.addContent(content)
-        // 保留外侧 IDEA 工具窗入口，隐藏内容上方的平台标头，导航由左侧图标接管。
-        (toolWindow as? ToolWindowEx)?.decorator?.isHeaderVisible = false
     }
 }
