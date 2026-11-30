@@ -75,6 +75,9 @@ internal object AiParameters {
                 appendLine("${parameter.name}: ${parameter.displayType} ${parameter.fields.joinToString()} ${parameter.enumConstants.orEmpty().joinToString()}")
             }
             appendLine(EntitySourceContext.collect(method))
+            // 把本次签名的真实参数名放在源码之后，避免模型用实体名或字段名代替外层键。
+            val envelope = method.parameters.associate { it.name to "<此参数的 JSON 值>" }
+            appendLine("返回格式：${Gson().toJson(envelope)}。请替换占位值并保留外层键名，单参数也采用此格式。")
         }
         val messages = listOf(
             mapOf("role" to "system", "content" to """
@@ -96,8 +99,30 @@ internal object AiParameters {
         require(content?.isJsonPrimitive == true && content.asJsonPrimitive.isString) { "模型未返回参数内容。" }
         val text = content.asString.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
         val value = strictJson.fromJson(text, JsonElement::class.java)
-        require(value != null && value.isJsonObject && value.asJsonObject.keySet() == method.parameters.map { it.name }.toSet()) { "生成结果的参数名与方法签名不一致。" }
-        return value.asJsonObject
+        return bindArguments(method.parameters, value)
+    }
+
+    /** 将模型输出映射到参数页；多参数始终按名称绑定，避免把值写入其他参数。 */
+    private fun bindArguments(parameters: List<JavaMethodTarget.Parameter>, value: JsonElement?): JsonObject {
+        val expected = parameters.map { it.name }.toSet()
+        val obj = value?.takeIf { it.isJsonObject }?.asJsonObject
+        if (obj != null && obj.keySet() == expected) return obj
+
+        val single = parameters.singleOrNull()
+        if (single != null && obj != null) {
+            val fields = single.fields.map { it.substringBefore(':') }.toSet()
+            val typeName = single.raw.substringAfterLast('.').substringAfterLast('$')
+            val argument = when {
+                // 单个 DTO 的字段可直接作为该参数页的值，包含继承字段的情况也沿用源码摘要。
+                obj.size() > 0 && obj.keySet().all { it in fields } -> obj
+                // 部分模型使用 DTO 的类型名包装对象，仅在外层只有这个键时解包。
+                obj.size() == 1 && obj.get(typeName)?.isJsonObject == true -> obj.get(typeName)
+                else -> null
+            }
+            if (argument != null) return JsonObject().apply { add(single.name, argument) }
+        }
+        val received = obj?.keySet()?.joinToString(prefix = "[", postfix = "]") ?: "非 JSON 对象"
+        error("生成结果的参数名与方法签名不一致。期望 $expected，收到 $received。")
     }
 
     private fun request(url: String, key: String, body: String? = null): JsonObject {
