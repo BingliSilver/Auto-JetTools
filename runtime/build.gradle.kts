@@ -15,5 +15,6 @@ tasks.compileJava {
 dependencies {
     compileOnly("com.fasterxml.jackson.core:jackson-databind:2.9.10.8")
     compileOnly("org.springframework.boot:spring-boot:2.0.9.RELEASE")
+    compileOnly("org.springframework.boot:spring-boot-autoconfigure:2.0.9.RELEASE")
 }
 tasks.jar { archiveBaseName.set("auto-jettools-runtime") }

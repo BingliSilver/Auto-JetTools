@@ -12,6 +12,10 @@ import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.ide.util.PropertiesComponent
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.colors.EditorColorsManager
@@ -23,6 +27,7 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.fileTypes.FileTypeManager
+import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.util.Disposer
@@ -63,6 +68,55 @@ internal class JavaInvocationTabs(private val project: Project, private val pare
         add(tabs, "tabs")
     }
 
+    // 系统可能在按下或释放鼠标时触发菜单，两处都检查平台的弹出手势。
+    private val popupListener = object : MouseAdapter() {
+        override fun mousePressed(event: MouseEvent) = showTabMenu(event)
+        override fun mouseReleased(event: MouseEvent) = showTabMenu(event)
+    }
+
+    init {
+        // 标签标题周围的留白由页签容器接收鼠标事件。
+        tabs.addMouseListener(popupListener)
+    }
+
+    /** 按右键命中的页签和当时的排列顺序确定各菜单项的关闭范围。 */
+    private fun showTabMenu(event: MouseEvent) {
+        if (!event.isPopupTrigger) return
+        val point = SwingUtilities.convertPoint(event.component, event.point, tabs)
+        val index = tabs.indexAtLocation(point.x, point.y)
+        if (index < 0) return
+
+        // 先保存面板引用，批量移除时后续页签的下标会发生变化。
+        val panels = (0 until tabs.tabCount).map { tabs.getComponentAt(it) as JavaInvocationPanel }
+        val actions = DefaultActionGroup()
+        fun addCloseItem(title: String, targets: List<JavaInvocationPanel>) {
+            actions.add(object : DumbAwareAction(title) {
+                override fun getActionUpdateThread() = ActionUpdateThread.BGT
+
+                // 可用状态只依赖打开菜单时的目标快照，无需读取 Swing 控件。
+                override fun update(e: AnActionEvent) { e.presentation.isEnabled = targets.isNotEmpty() }
+
+                override fun actionPerformed(e: AnActionEvent) { targets.forEach(::closeTab) }
+            })
+        }
+        addCloseItem("关闭", listOf(panels[index]))
+        addCloseItem("关闭其他标签", panels.filterIndexed { position, _ -> position != index })
+        addCloseItem("关闭所有标签", panels)
+        addCloseItem("关闭左侧标签", panels.take(index))
+        addCloseItem("关闭右侧标签", panels.drop(index + 1))
+        // 使用 IDE 的动作菜单，使间距、选中背景和禁用状态跟随当前主题。
+        ActionManager.getInstance().createActionPopupMenu("AutoJetTools.InvocationTabPopup", actions)
+            .component.show(tabs, point.x, point.y)
+    }
+
+    /** 统一移除标签并释放其编辑器和定时器，最后一个标签关闭后恢复空状态。 */
+    private fun closeTab(panel: JavaInvocationPanel) {
+        if (!openTabs.remove(panel.method.key, panel)) return
+        tabs.remove(panel)
+        Disposer.dispose(panel)
+        if (openTabs.isEmpty()) cards.show(component, "empty")
+    }
+
     /** 已有标签选中后恢复焦点，重载方法按各自签名单独打开。 */
     fun open(method: JavaMethodTarget) {
         val selected = openTabs.getOrPut(method.key) {
@@ -82,8 +136,10 @@ internal class JavaInvocationTabs(private val project: Project, private val pare
             // 同一行按首选宽度排列，标题可用高度较小时关闭按钮也不会换到下一行。
             layout = BoxLayout(this, BoxLayout.LINE_AXIS)
             isOpaque = false
+            addMouseListener(popupListener)
             add(JBLabel(method.name, AllIcons.Nodes.Method, SwingConstants.LEADING).apply {
                 toolTipText = method.signature
+                addMouseListener(popupListener)
                 addMouseListener(object : MouseAdapter() {
                     override fun mousePressed(event: MouseEvent) {
                         if (SwingUtilities.isLeftMouseButton(event)) tabs.selectedComponent = panel
@@ -99,18 +155,14 @@ internal class JavaInvocationTabs(private val project: Project, private val pare
                 maximumSize = preferredSize
                 toolTipText = "关闭 ${method.name}"
                 accessibleContext.accessibleName = toolTipText
-                addActionListener {
-                    openTabs.remove(method.key)
-                    tabs.remove(panel)
-                    Disposer.dispose(panel)
-                    if (openTabs.isEmpty()) cards.show(component, "empty")
-                }
+                addMouseListener(popupListener)
+                addActionListener { closeTab(panel) }
             })
         }
 }
 
 /** 通过本地组件或 IDEA 调试会话执行方法，参数编辑器与运行会话生命周期相互独立。 */
-private class JavaInvocationPanel(private val project: Project, private val method: JavaMethodTarget) :
+private class JavaInvocationPanel(private val project: Project, val method: JavaMethodTarget) :
     JBPanel<JavaInvocationPanel>(BorderLayout()), Disposable {
     private val sessions = ComboBox<LocalInvocationClient>()
     private val preferenceKey = "autoJetTools.invocation.service.${method.moduleName ?: method.owner}"
@@ -347,10 +399,15 @@ private class JavaInvocationPanel(private val project: Project, private val meth
         ApplicationManager.getApplication().executeOnPooledThread {
             try {
                 // 只在服务明确返回“方法未找到”时回退，业务异常和超时不能触发重复执行。
-                val registered = if (method.isPublic && session.hasRuntimeSession()) session.invoke(method.key, arguments, false) else null
-                val value = registered ?: if (session.hasSpringSession()) session.invoke(method.key, arguments, true) else null
+                var reason = "所选服务尚未建立本地调用连接。请通过 IDEA 重新启动服务。"
+                val registered = if (method.isPublic && session.hasRuntimeSession()) session.invoke(method.key, arguments, false) {
+                    reason = "所选服务未登记此方法。\n$it"
+                } else null
+                val value = registered ?: if (session.hasSpringSession()) session.invoke(method.key, arguments, true) {
+                    reason = "Spring 调用失败：$it"
+                } else null
                 if (value != null) finishInvocation(formatResult(value))
-                else onUi { invokeInDebugger(session, arguments) }
+                else onUi { invokeInDebugger(session, arguments, reason) }
             } catch (timeout: SocketTimeoutException) {
                 finishInvocation("等待结果超时，服务可能仍在执行。")
             } catch (error: Exception) {
@@ -360,7 +417,7 @@ private class JavaInvocationPanel(private val project: Project, private val meth
     }
 
     /** 使用选中进程的调试上下文执行未绑定到本地组件的方法。 */
-    private fun invokeInDebugger(session: LocalInvocationClient, arguments: JsonArray) {
+    private fun invokeInDebugger(session: LocalInvocationClient, arguments: JsonArray, reason: String) {
         try {
             DebugInvocationClient.invoke(project, session, method, arguments)
                 .orTimeout(30, TimeUnit.SECONDS)
@@ -373,7 +430,8 @@ private class JavaInvocationPanel(private val project: Project, private val meth
                     finishInvocation(message)
                 }
         } catch (error: Exception) {
-            finishInvocation(error.message ?: error.javaClass.simpleName)
+            // 调试上下文不可用时，优先展示此前服务端给出的直接调用失败原因。
+            finishInvocation("$reason\n${error.message ?: error.javaClass.simpleName}")
         }
     }
 

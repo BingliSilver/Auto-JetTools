@@ -29,7 +29,7 @@ internal data class LocalInvocationClient(val name: String, val process: Process
     fun hasRuntimeSession(): Boolean = process.isAlive && Files.isRegularFile(descriptor)
 
     /** 在后台连接服务登记的回环端口；每次点击只发送一次业务请求。 */
-    fun invoke(key: String, arguments: JsonArray, spring: Boolean): JsonElement? {
+    fun invoke(key: String, arguments: JsonArray, spring: Boolean, onUnresolved: (String) -> Unit): JsonElement? {
         val file = if (spring) springDescriptor else descriptor
         require(process.isAlive && Files.isRegularFile(file)) { "本地调用组件会话已失效，请确认应用仍在运行并重新选择服务。" }
         val info = Files.newBufferedReader(file).use { JsonParser.parseReader(it).asJsonObject }
@@ -55,7 +55,11 @@ internal data class LocalInvocationClient(val name: String, val process: Process
             connection.outputStream.use { it.write(payload) }
             require(connection.responseCode == 200) { "本地服务返回 HTTP ${connection.responseCode}" }
             val reply = connection.inputStream.bufferedReader(Charsets.UTF_8).use { JsonParser.parseReader(it).asJsonObject }
-            if (reply.get("unresolved")?.asBoolean == true) return null
+            if (reply.get("unresolved")?.asBoolean == true) {
+                // 旧运行时只返回通用的签名查找错误，仍保留服务端原话供排查。
+                onUnresolved(reply.get("error")?.asString?.removePrefix("java.lang.IllegalArgumentException: ") ?: "未找到方法 $key")
+                return null
+            }
             reply.get("error")?.let { throw IllegalArgumentException(it.asString) }
             return requireNotNull(reply.get("value")) { "服务响应缺少返回值" }
         } finally {

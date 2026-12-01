@@ -30,7 +30,7 @@ internal object DebugInvocationClient {
             val handler = candidate.runContentDescriptor.processHandler as? OSProcessHandler
             handler?.process?.pid() == target.process.pid() && !candidate.isStopped &&
                 candidate.debugProcess.editorsProvider.fileType == JavaFileType.INSTANCE
-        } ?: error("Spring Boot 2 或 3 的 Spring Bean 方法和静态方法可用 IDEA 重新 Run 或 Debug 服务后直接调用。其他方法可使用 Debug 断点或登记公开方法。")
+        } ?: error("所选服务没有可用的 Java 调试会话。")
         check(session.isSuspended) { "当前方法需要暂停的调试上下文。\n${pauseHint(method)}" }
         val frame = session.currentStackFrame ?: error(pauseHint(method))
         val evaluator = frame.evaluator ?: error(pauseHint(method))

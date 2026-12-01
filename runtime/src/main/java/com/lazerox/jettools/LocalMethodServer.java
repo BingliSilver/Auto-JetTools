@@ -153,6 +153,10 @@ public final class LocalMethodServer implements AutoCloseable {
                 }
                 Object value = binding.callable.invoke(binding.receiver, args);
                 reply.set("value", mapper.valueToTree(value));
+            } catch (SpringBeanMethods.Unresolved missing) {
+                // 单独标记查找失败；业务异常仍走原错误分支，避免重复执行业务方法。
+                reply.put("unresolved", true);
+                reply.put("error", missing.getMessage());
             } catch (Exception failure) {
                 Throwable cause = failure instanceof InvocationTargetException ? failure.getCause() : failure;
                 reply.put("error", cause.toString());
